@@ -1,14 +1,23 @@
-; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoint C2a.
+; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoint C2.
 ; The other suites and the executables come back in later checkpoints.
 
 (tests
- (names test_core test_tcp test_h1 test_h1_server test_conformance)
+ (names
+  test_core
+  test_tcp
+  test_h1
+  test_h1_server
+  test_conformance
+  test_net
+  test_server)
  (modules
   test_core
   test_tcp
   test_h1
   test_h1_server
   test_conformance
+  test_net
+  test_server
   memory_server
   wire)
  (libraries
@@ -29,8 +38,8 @@
  (modules conformance_app)
  (libraries caravan))
 
-; The helpers of the caravan tests on the simulator. At C1b it has only the
-; core helpers. The server helpers come at C2b.
+; The helpers of the caravan tests on the simulator: the core helpers and the
+; server helpers.
 
 (library
  (name server_support)
