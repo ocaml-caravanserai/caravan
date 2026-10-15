@@ -1,6 +1,7 @@
 open Weft
 
-(* The errors that tell that the connection or the socket ended. *)
+(* [is_closed e] is [true] if [e] tells that the connection or the socket
+   ended. *)
 let is_closed : Net.error -> bool = function
   | Bad_fd | Reset | Broken_pipe | Other ("ENOTCONN" | "ECONNABORTED") ->
       true

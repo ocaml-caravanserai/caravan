@@ -16,26 +16,30 @@ let read_exactly = Server_support.read_exactly
 
 let read_one flow = Flow.read flow (Bytes.create 1) 0 1
 
-(* A write of [big] bytes. It waits when the peer does not read. *)
+(* [write_big flow] writes [big] bytes to [flow]. It waits when the peer does
+   not read. *)
 let write_big flow = Flow.write flow (Bytes.make big 'x') 0 big
 
-(* The time 1 ns before [t]. *)
+(* [just_before t] is the time 1 ns before [t]. *)
 let just_before t = Sim_support.(t +: Span.ns (-1))
 
-(* A read of 1 byte in [s] that waits, after a settle. *)
+(* [waiting_read sim s flow] starts a read of 1 byte of [flow] in [s], and makes
+   sure that the read waits after a settle. *)
 let waiting_read sim s flow =
   let reader = Sim_support.call ~name:"reader" s (fun () -> read_one flow) in
   is_false ~msg:"the read waits" (Sim_support.ended sim reader) ;
   reader
 
-(* A write of [big] bytes in [s] that waits, after a settle. *)
+(* [waiting_write sim s flow] starts a write of [big] bytes to [flow] in [s],
+   and makes sure that the write waits after a settle. *)
 let waiting_write sim s flow =
   let writer = Sim_support.call ~name:"writer" s (fun () -> write_big flow) in
   is_false ~msg:"the write waits" (Sim_support.ended sim writer) ;
   writer
 
-(* A read of [flow] that waits until a byte of [client] comes 1 ns before the
-   read deadline, then a second read that ends at the deadline. *)
+(* [byte_before_deadline sim ~client flow] makes a read of [flow] wait until a
+   byte of [client] comes 1 ns before the read deadline. Then a second read ends
+   at the deadline. *)
 let byte_before_deadline sim ~client flow =
   let open Sim_support in
   let t0 = Time.now Mono in
@@ -151,7 +155,7 @@ let tcp_tests =
           Fiber.scope
           @@ fun s ->
           let reader = call s (fun () -> read_exactly server 4) in
-          (* After the deadline that the read does not have. *)
+          (* The time passes the removed deadline. *)
           advance_to sim (t0 +: Span.s 10) ;
           is_false ~msg:"no end" (ended sim reader) ;
           Flow.write_string client "late" ;
@@ -278,12 +282,12 @@ let tcp_tests =
           let reader = waiting_read sim s server in
           Flow.close server ;
           raises Flow.Closed (fun () -> await reader) )
-    ; (* The check of a passed deadline in the wait of Tcp. The read waits with
-         d1. With no sync between, the test sets a deadline that has passed and
-         closes the flow. The set wakes the read first. Then the check gives
-         Timeout. Without the check, the choose of the wait has two ready
-         branches (the readiness after the close, and the passed deadline), and
-         some seeds give Closed. *)
+    ; (* This test covers the check of a passed deadline in the wait of Tcp. The
+         read waits with d1. With no sync between, the test sets a deadline that
+         has passed and closes the flow. The set wakes the read first. Then the
+         check gives Timeout. Without the check, the choose of the wait has two
+         ready branches (the readiness after the close, and the passed
+         deadline), and some seeds give Closed. *)
       test "race: a passed deadline wins over a close" (fun () ->
           race
           @@ fun sim ->
