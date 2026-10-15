@@ -16,11 +16,9 @@ type t =
   ; set_write_timeout: Weft.Span.t option -> unit
   ; closed: bool Atomic.t }
 
-let ignore_timeout (_ : Weft.Span.t option) = ()
-
 let make ~read ~read_now ~write ~readable ~shutdown_send ~close ?(reset = close)
-    ~set_read_deadline ~set_write_deadline ?(set_read_timeout = ignore_timeout)
-    ?(set_write_timeout = ignore_timeout) () =
+    ~set_read_deadline ~set_write_deadline ?(set_read_timeout = ignore)
+    ?(set_write_timeout = ignore) () =
   { read
   ; read_now
   ; write
@@ -134,8 +132,7 @@ let of_string ?(chunk = max_int) input output =
     n
   in
   let write buf off len = Buffer.add_subbytes output buf off len in
-  let ignore_deadline (_ : Weft.Clock.mono option) = () in
   make ~read
     ~read_now:(fun buf off len -> Some (read buf off len))
     ~write ~readable:(Weft.always ()) ~shutdown_send:ignore ~close:ignore
-    ~set_read_deadline:ignore_deadline ~set_write_deadline:ignore_deadline ()
+    ~set_read_deadline:ignore ~set_write_deadline:ignore ()
