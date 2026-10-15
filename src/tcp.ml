@@ -56,6 +56,8 @@ type write_call = Unset | Fixed of Clock.mono option
 let flow s =
   let read_deadline = Var.create None and write_deadline = Var.create None in
   let read_timeout = Atomic.make None and write_timeout = Atomic.make None in
+  (* Each call starts with Cancel.check, because only a wait does a sync (a
+     cancellation point). *)
   let read buf off len =
     Cancel.check () ;
     match read_now s buf off len with
@@ -70,8 +72,7 @@ let flow s =
         again ()
   in
   let rec write_from call buf off len =
-    if len > 0 then begin
-      Cancel.check () ;
+    if len > 0 then
       match write_now s buf off len with
       | Some n ->
           write_from call buf (off + n) (len - n)
@@ -85,13 +86,16 @@ let flow s =
           in
           wait (Net.writable s) ~call_deadline:d (Var.view write_deadline) ;
           write_from (Fixed d) buf off len
-    end
+  in
+  let write buf off len =
+    Cancel.check () ;
+    write_from Unset buf off len
   in
   let shutdown_send () =
     try Net.shutdown s with Net.Error (e, _) when is_closed e -> ()
   in
-  Flow.make ~read ~read_now:(read_now s) ~write:(write_from Unset)
-    ~readable:(Net.readable s) ~shutdown_send
+  Flow.make ~read ~read_now:(read_now s) ~write ~readable:(Net.readable s)
+    ~shutdown_send
     ~close:(fun () -> Net.close s)
     ~reset:(fun () -> Net.reset s)
     ~set_read_deadline:(set_deadline read_deadline)
