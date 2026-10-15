@@ -67,6 +67,27 @@ let byte_before_deadline sim ~client flow =
   let second = call s (fun () -> read_one flow) in
   raises Flow.Timeout (fun () -> ends_at sim ~t0 l second)
 
+(* 4 MiB from each side to the other at the same time. *)
+let each_way sim =
+  let open Sim_support in
+  with_flows sim
+  @@ fun ~server ~client ->
+  let data = String.init (4 * 1024 * 1024) (fun i -> Char.chr (i land 0xff)) in
+  Fiber.scope
+  @@ fun s ->
+  let send flow =
+    call s (fun () ->
+        Flow.write_string flow data ;
+        Flow.shutdown_send flow )
+  in
+  let s1 = send client and s2 = send server in
+  let r1 = call s (fun () -> read_all server) in
+  let r2 = call s (fun () -> read_all client) in
+  await s1 ;
+  await s2 ;
+  is_true ~msg:"the server got it" (String.equal data (await r1)) ;
+  is_true ~msg:"the client got it" (String.equal data (await r2))
+
 let tcp_tests =
   let open Sim_support in
   group "Tcp"
@@ -108,28 +129,7 @@ let tcp_tests =
           Flow.write_string server "response" ;
           Flow.shutdown_send server ;
           equal string "response" (read_all client) )
-    ; test "4 MiB each way at once" (fun () ->
-          run
-          @@ fun sim ->
-          with_flows sim
-          @@ fun ~server ~client ->
-          let data =
-            String.init (4 * 1024 * 1024) (fun i -> Char.chr (i land 0xff))
-          in
-          Fiber.scope
-          @@ fun s ->
-          let send flow =
-            call s (fun () ->
-                Flow.write_string flow data ;
-                Flow.shutdown_send flow )
-          in
-          let s1 = send client and s2 = send server in
-          let r1 = call s (fun () -> read_all server) in
-          let r2 = call s (fun () -> read_all client) in
-          await s1 ;
-          await s2 ;
-          is_true ~msg:"the server got it" (String.equal data (await r1)) ;
-          is_true ~msg:"the client got it" (String.equal data (await r2)) )
+    ; test "4 MiB each way at once" (fun () -> run each_way)
     ; test "a read deadline ends a wait with Timeout" (fun () ->
           manual
           @@ fun sim ->
@@ -322,4 +322,81 @@ let tcp_tests =
           Flow.close server ;
           raises Flow.Closed (fun () -> await writer) ) ]
 
-let () = exit (Windtrap.run "tcp" [tcp_tests])
+(* A span, for the checks of an end time. *)
+let span = Testable.make ~pp:Span.pp ~equal:Span.equal
+
+(* [timed at f] runs [f ()], then puts the time of its end in [at], also when
+   [f] raises. *)
+let timed at f = Fun.protect ~finally:(fun () -> at := Some (Time.now Mono)) f
+
+(* The time of the end of a call from [t0], after [timed]. *)
+let ended_after at ~t0 =
+  match !at with
+  | Some t ->
+      Time.diff Mono t t0
+  | None ->
+      fail "the call recorded no end"
+
+let cancel_tests =
+  let open Sim_support in
+  group "Tcp cancels and faults"
+    [ test "4 MiB each way at once, with short reads and writes" (fun () ->
+          run
+          @@ fun sim ->
+          Weft_sim.net_faults sim {Weft_sim.no_faults with short_io= true} ;
+          each_way sim )
+    ; test "a read with data in a cancelled fiber raises Cancelled" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          Flow.write_string client "x" ;
+          Weft_sim.settle sim ;
+          raises (Fiber.Cancelled Exit) (fun () ->
+              Fiber.scope (fun s -> Fiber.cancel s Exit ; read_one server) ) ;
+          equal (option int) ~msg:"the read took no byte" (Some 1)
+            (Flow.read_now server (Bytes.create 1) 0 1) )
+    ; test "a write in a cancelled fiber raises Cancelled and sends nothing"
+        (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          raises (Fiber.Cancelled Exit) (fun () ->
+              Fiber.scope (fun s ->
+                  Fiber.cancel s Exit ;
+                  Flow.write_string server "x" ) ) ;
+          Weft_sim.settle sim ;
+          equal (option int) ~msg:"the client got no byte" None
+            (Flow.read_now client (Bytes.create 1) 0 1) )
+    ; test "a passed deadline does not stop a read that has data" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          Flow.write_string client "x" ;
+          Weft_sim.settle sim ;
+          Flow.set_read_deadline server (Some (Time.now Mono)) ;
+          equal int ~msg:"the byte" 1 (read_one server) ;
+          raises Flow.Timeout (fun () -> read_one server) )
+    ; (* An edge with no data wakes the wait. The read then reads with no wait
+         and waits again, with the same deadline. *)
+      test "race: a stale readiness does not end a read before its deadline"
+        (fun () ->
+          race ~guard:(Span.s 10)
+          @@ fun sim ->
+          Weft_sim.net_faults sim {Weft_sim.no_faults with extra_edges= true} ;
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          let t0 = Time.now Mono in
+          Flow.set_read_deadline server (Some (t0 +: Span.s 5)) ;
+          let at = ref None in
+          Fiber.scope (fun s ->
+              let reader =
+                call s (fun () -> timed at (fun () -> read_one server))
+              in
+              raises Flow.Timeout (fun () -> await reader) ) ;
+          equal span ~msg:"the end of the read after t0" (Span.s 5)
+            (ended_after at ~t0) ) ]
+
+let () = exit (Windtrap.run "tcp" [tcp_tests; cancel_tests])
