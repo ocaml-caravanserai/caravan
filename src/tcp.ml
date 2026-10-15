@@ -7,8 +7,15 @@ let is_closed : Net.error -> bool = function
   | _ ->
       false
 
-let closed_on f =
-  try f () with Net.Error (e, _) when is_closed e -> raise Flow.Closed
+(* [read_now] and [write_now] are the calls of [Net] with no wait. They raise
+   [Flow.Closed] for an error that ends the connection. *)
+let read_now s buf off len =
+  try Net.read_now s buf off len
+  with Net.Error (e, _) when is_closed e -> raise Flow.Closed
+
+let write_now s buf off len =
+  try Net.write_now s buf off len
+  with Net.Error (e, _) when is_closed e -> raise Flow.Closed
 
 (* Waits for [ready]. [timeout] is the deadline of the call, fixed at its first
    wait. A passed deadline wins over the other events. A new deadline from a
@@ -46,24 +53,23 @@ type call_deadline = Unset | Fixed of Clock.mono option
 let flow s =
   let read_d = Var.create None and write_d = Var.create None in
   let read_t = Atomic.make None and write_t = Atomic.make None in
-  let read_now buf off len = closed_on (fun () -> Net.read_now s buf off len) in
   let read buf off len =
     Cancel.check () ;
-    match read_now buf off len with
+    match read_now s buf off len with
     | Some n ->
         n
     | None ->
         let timeout = call_deadline read_t in
         let rec again () =
           wait (Net.readable s) ~timeout (Var.view read_d) ;
-          match read_now buf off len with Some n -> n | None -> again ()
+          match read_now s buf off len with Some n -> n | None -> again ()
         in
         again ()
   in
   let rec write_from timeout buf off len =
     if len > 0 then begin
       Cancel.check () ;
-      match closed_on (fun () -> Net.write_now s buf off len) with
+      match write_now s buf off len with
       | Some n ->
           write_from timeout buf (off + n) (len - n)
       | None ->
@@ -77,8 +83,8 @@ let flow s =
   let shutdown_send () =
     try Net.shutdown s with Net.Error (e, _) when is_closed e -> ()
   in
-  Flow.make ~read ~read_now ~write:(write_from Unset) ~readable:(Net.readable s)
-    ~shutdown_send
+  Flow.make ~read ~read_now:(read_now s) ~write:(write_from Unset)
+    ~readable:(Net.readable s) ~shutdown_send
     ~close:(fun () -> Net.close s)
     ~reset:(fun () -> Net.reset s)
     ~set_read_deadline:(set_deadline read_d)
