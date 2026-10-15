@@ -140,8 +140,25 @@ let race_with ~replay ?(seeds = 100) ?(domains = 4) ?guard f =
             (Printexc.raw_backtrace_to_string bt) )
     to_run
 
+(* The default seed count of [race]: the value of [CARAVAN_RACE_SEEDS], or 100.
+   The mutation runs set it to 10. *)
+let default_seeds () =
+  match Sys.getenv_opt "CARAVAN_RACE_SEEDS" with
+  | None | Some "" ->
+      100
+  | Some s -> (
+    match int_of_string_opt s with
+    | Some n when n >= 1 ->
+        n
+    | Some _ | None ->
+        failf
+          "CARAVAN_RACE_SEEDS has the value %S, which is not a count of 1 or \
+           more"
+          s )
+
 let race ?seeds ?domains ?guard f =
-  race_with ~replay:(Sys.getenv_opt "CARAVAN_SEED") ?seeds ?domains ?guard f
+  let seeds = match seeds with Some n -> n | None -> default_seeds () in
+  race_with ~replay:(Sys.getenv_opt "CARAVAN_SEED") ~seeds ?domains ?guard f
 
 let manual ?(seed = 0) ?(domains = 1) f =
   Weft_sim.run ~seed ~domains ~auto:false f
