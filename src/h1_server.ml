@@ -161,7 +161,7 @@ let serve : Engine.t =
      would ignore both it and a stopping server. *)
   and wait_for_input deadline =
     let input = Flow.readable' flow `Input
-    and stop = Action.map (fun () -> `Stop) ctx.stopping in
+    and stop = Action.map (fun () -> `Stop) (Conn_info.stopping ctx.conn) in
     match
       Action.invoke (Action.choose [stop; input; Time.at time deadline `Idle])
     with

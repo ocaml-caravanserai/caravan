@@ -79,10 +79,7 @@ let serve_connection (config : Config.t) engine handler ~stopping ~own ~id flow
     Conn_info.make ~id ~peer ~local ~stopping:(Cell.Once.get' own) ()
   in
   let ctx =
-    { Engine.config
-    ; conn
-    ; stopping= Cell.Once.get' own
-    ; is_stopping= (fun () -> Cell.Once.is_set stopping) }
+    {Engine.config; conn; is_stopping= (fun () -> Cell.Once.is_set stopping)}
   in
   match engine ctx flow handler with
   | () ->
