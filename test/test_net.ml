@@ -17,24 +17,9 @@ let ( +: ) = Fake.( +: )
 
 let within_2s = Server_support.within_2s
 
-let read_all flow =
-  let buf = Bytes.create 65536 and out = Buffer.create 65536 in
-  let rec loop () =
-    match Flow.read flow buf 0 (Bytes.length buf) with
-    | 0 ->
-        Buffer.contents out
-    | n ->
-        Buffer.add_subbytes out buf 0 n ;
-        loop ()
-  in
-  loop ()
+let read_all = Server_support.read_all
 
-let read_exactly flow n =
-  let buf = Bytes.create n in
-  let rec loop got =
-    if got < n then loop (got + Flow.read flow buf got (n - got))
-  in
-  loop 0 ; Bytes.to_string buf
+let read_exactly = Server_support.read_exactly
 
 let deadline_in n =
   Mtime.add_span (Mtime.now ()) Mtime.Span.(n * ms) |> Option.get

@@ -415,18 +415,7 @@ let date_tests =
 
 (* Flow *)
 
-(* Reads [flow] to the end, [size] bytes at a time. *)
-let read_all ?(size = 4096) flow =
-  let buf = Bytes.create size and out = Buffer.create 64 in
-  let rec loop () =
-    match Flow.read flow buf 0 size with
-    | 0 ->
-        Buffer.contents out
-    | n ->
-        Buffer.add_subbytes out buf 0 n ;
-        loop ()
-  in
-  loop ()
+let read_all = Server_support.read_all
 
 (* [readable_before_20ms flow] is [true] if [readable flow] is ready before 20
    ms of virtual time. *)

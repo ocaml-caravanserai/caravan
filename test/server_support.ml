@@ -19,6 +19,37 @@ let with_flows sim f =
   Sim_support.with_pair sim (fun client server ->
       f ~server:(Tcp.flow server) ~client:(Tcp.flow client) )
 
+(* [read_all ~size flow] reads [flow] to the end, [size] bytes at a time
+   (default 65536), and gives the bytes. *)
+let read_all ?(size = 65536) flow =
+  let buf = Bytes.create size and out = Buffer.create size in
+  let rec loop () =
+    match Flow.read flow buf 0 size with
+    | 0 ->
+        Buffer.contents out
+    | n ->
+        Buffer.add_subbytes out buf 0 n ;
+        loop ()
+  in
+  loop ()
+
+(* [read_exactly flow n] reads [n] bytes of [flow] and gives them. An end of the
+   stream before the [n] bytes raises [Failure]. *)
+let read_exactly flow n =
+  let buf = Bytes.create n in
+  let rec loop got =
+    if got < n then
+      match Flow.read flow buf got (n - got) with
+      | 0 ->
+          failwith "read_exactly: the end of the stream before the bytes"
+      | k ->
+          loop (got + k)
+  in
+  loop 0 ; Bytes.to_string buf
+
+(* [span] compares two spans in a check, for example an end time. *)
+let span = Windtrap.Testable.make ~pp:Span.pp ~equal:Span.equal
+
 (* [inner] with counts, as proof that the code took data or set a deadline: the
    bytes that reads gave, and the calls of [set_write_deadline]. [write]
    replaces the write of [inner], and [on_write_deadline] gets each write

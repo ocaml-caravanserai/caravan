@@ -19,7 +19,7 @@
 (library
  (name server_support)
  (modules server_support)
- (libraries caravan weft weft.sim sim_support))
+ (libraries caravan weft weft.sim sim_support windtrap))
 
 ; The harness of the simulator. It has no dependency on caravan.
 

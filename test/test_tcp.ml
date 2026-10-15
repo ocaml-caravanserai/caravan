@@ -10,24 +10,9 @@ let with_flows = Server_support.with_flows
 
 let big = Server_support.big
 
-let read_all flow =
-  let buf = Bytes.create 65536 and out = Buffer.create 65536 in
-  let rec loop () =
-    match Flow.read flow buf 0 (Bytes.length buf) with
-    | 0 ->
-        Buffer.contents out
-    | n ->
-        Buffer.add_subbytes out buf 0 n ;
-        loop ()
-  in
-  loop ()
+let read_all = Server_support.read_all
 
-let read_exactly flow n =
-  let buf = Bytes.create n in
-  let rec loop got =
-    if got < n then loop (got + Flow.read flow buf got (n - got))
-  in
-  loop 0 ; Bytes.to_string buf
+let read_exactly = Server_support.read_exactly
 
 let read_one flow = Flow.read flow (Bytes.create 1) 0 1
 
