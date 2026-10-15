@@ -677,6 +677,153 @@ let flow_tests =
           in
           equal string input (read_all ~size flow) ) ]
 
+(* Flow timeouts *)
+
+(* A flow that logs its timeouts, its shutdown and its reads. A read gives at
+   most 2 bytes of [input]. *)
+let timeout_flow ?(input = "") log =
+  let input = ref input in
+  let note s = log := s :: !log in
+  let timeout name = function
+    | None ->
+        note (name ^ " none")
+    | Some d ->
+        note (Format.asprintf "%s %a" name Weft.Span.pp d)
+  in
+  Flow.make
+    ~read:(fun buf off len ->
+      let n = Int.min (Int.min len 2) (String.length !input) in
+      Bytes.blit_string !input 0 buf off n ;
+      input := String.sub !input n (String.length !input - n) ;
+      note (Printf.sprintf "read %d" n) ;
+      n )
+    ~read_now:(fun _ _ _ -> None)
+    ~write:(fun _ _ _ -> ())
+    ~readable:(Weft.always ())
+    ~shutdown_send:(fun () -> note "shutdown")
+    ~close:ignore ~set_read_deadline:ignore ~set_write_deadline:ignore
+    ~set_read_timeout:(timeout "rt") ~set_write_timeout:(timeout "wt") ()
+
+let flow_timeout_tests =
+  group "Flow timeouts"
+    [ test "make gives the timeouts to its functions" (fun () ->
+          let log = ref [] in
+          let flow = timeout_flow log in
+          Flow.set_read_timeout flow (Some (Weft.Span.s 5)) ;
+          Flow.set_write_timeout flow (Some (Weft.Span.ms 7)) ;
+          Flow.set_read_timeout flow None ;
+          Flow.set_write_timeout flow None ;
+          equal (list string)
+            ["rt 5000000000ns"; "wt 7000000ns"; "rt none"; "wt none"]
+            (List.rev !log) )
+    ; test "prepend gives the timeouts to the flow" (fun () ->
+          let log = ref [] in
+          let p = Flow.prepend "x" (timeout_flow log) in
+          Flow.set_read_timeout p (Some (Weft.Span.s 1)) ;
+          Flow.set_write_timeout p (Some (Weft.Span.s 2)) ;
+          equal (list string)
+            ["rt 1000000000ns"; "wt 2000000000ns"]
+            (List.rev !log) )
+    ; test "linger removes the read timeout before its first read" (fun () ->
+          let log = ref [] in
+          let flow = timeout_flow ~input:"abc" log in
+          Flow.set_read_timeout flow (Some (Weft.Span.s 1)) ;
+          log := [] ;
+          Flow.linger flow ~max:100 ;
+          equal (list string)
+            ["rt none"; "shutdown"; "read 2"; "read 1"; "read 0"]
+            (List.rev !log) ) ]
+
+(* Deadline *)
+
+module Deadline = Private.Deadline
+
+(* [same a b] is [true] iff the two deadlines are the same time, or are both
+   [None]. It does not use [Deadline.equal], which a test examines. *)
+let same a b =
+  match (a, b) with
+  | None, None ->
+      true
+  | Some a, Some b ->
+      Weft.(Span.equal (Time.diff Mono a b) Span.zero)
+  | _ ->
+      false
+
+(* The printer runs in the fiber of the test. It gives a time as its distance
+   from the time now. *)
+let deadline =
+  Testable.make
+    ~pp:(fun ppf -> function
+      | None ->
+          Format.pp_print_string ppf "None"
+      | Some d ->
+          Format.fprintf ppf "Some (now + %a)" Weft.Span.pp
+            Weft.(Time.diff Mono d (Time.now Mono)) )
+    ~equal:same
+
+let deadline_tests =
+  let open Weft in
+  let open Sim_support in
+  group "Deadline"
+    [ test "from_now is the time now plus the span" (fun () ->
+          manual
+          @@ fun sim ->
+          advance sim (Span.s 3) ;
+          let t0 = Time.now Mono in
+          equal deadline (Some (t0 +: Span.s 5)) (Deadline.from_now (Span.s 5)) ;
+          equal deadline ~msg:"an overflow is no deadline" None
+            (Deadline.from_now (Span.of_ns Int64.max_int)) )
+    ; test "has_passed is true from the deadline on" (fun () ->
+          manual
+          @@ fun sim ->
+          let t0 = Time.now Mono in
+          let d = Some (t0 +: Span.s 1) in
+          holds_from sim ~t0 (Span.s 1) ~what:"has_passed" (fun () ->
+              Deadline.has_passed d ) ;
+          advance sim (Span.s 1) ;
+          is_true ~msg:"after the deadline" (Deadline.has_passed d) ;
+          is_false ~msg:"no deadline" (Deadline.has_passed None) )
+    ; test "equal compares the times" (fun () ->
+          manual
+          @@ fun _ ->
+          let t0 = Time.now Mono in
+          let t1 = t0 +: Span.ns 1 in
+          is_true (Deadline.equal None None) ;
+          is_true (Deadline.equal (Some t1) (Some (t0 +: Span.ns 1))) ;
+          is_false (Deadline.equal (Some t0) (Some t1)) ;
+          is_false (Deadline.equal (Some t1) (Some t0)) ;
+          is_false (Deadline.equal None (Some t0)) ;
+          is_false (Deadline.equal (Some t0) None) )
+    ; test "earlier gives the earlier time, and None is the latest" (fun () ->
+          manual
+          @@ fun _ ->
+          let t0 = Time.now Mono in
+          let t1 = t0 +: Span.ns 1 in
+          equal deadline (Some t0) (Deadline.earlier (Some t0) (Some t1)) ;
+          equal deadline (Some t0) (Deadline.earlier (Some t1) (Some t0)) ;
+          equal deadline (Some t1) (Deadline.earlier None (Some t1)) ;
+          equal deadline (Some t1) (Deadline.earlier (Some t1) None) ;
+          equal deadline None (Deadline.earlier None None) )
+    ; test "at is ready at its deadline, and never for None" (fun () ->
+          manual
+          @@ fun sim ->
+          let t0 = Time.now Mono in
+          Fiber.scope
+          @@ fun s ->
+          let c =
+            call s (fun () -> sync (Deadline.at (Some (t0 +: Span.s 2))))
+          in
+          ends_at sim ~t0 (Span.s 2) c ;
+          let t0 = Time.now Mono in
+          let c =
+            call s (fun () ->
+                sync
+                  (choose
+                     [ wrap (Deadline.at None) (fun () -> "at None")
+                     ; wrap (Time.after Mono (Span.s 10)) (fun () -> "10 s") ] ) )
+          in
+          equal string "10 s" (ends_at sim ~t0 (Span.s 10) c) ) ]
+
 (* Body *)
 
 (* A source that returns [s] in pieces of at most [chunk] bytes. *)
@@ -1187,6 +1334,8 @@ let () =
        ; headers_stateful
        ; date_tests
        ; flow_tests
+       ; flow_timeout_tests
+       ; deadline_tests
        ; body_tests
        ; conn_info_tests
        ; request_tests
