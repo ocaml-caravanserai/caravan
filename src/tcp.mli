@@ -9,8 +9,8 @@ val flow : Weft.Net.t -> Flow.t
     - Reads and writes wait for the socket when it is not ready. A read or a
       write that waits raises {!Flow.Timeout} at the earlier of the deadline of
       the flow ({!Flow.set_read_deadline}) and the deadline of the call. The
-      deadline of the call is the timeout of the flow ({!Flow.set_read_timeout})
-      after the first wait of the call. The deadlines are on the [Mono] line of
+      deadline of the call is the time of its first wait plus the timeout of the
+      flow ({!Flow.set_read_timeout}). The deadlines are on the [Mono] line of
       [Weft.Time].
     - A reset or a broken connection raises {!Flow.Closed}. Other errors of the
       socket raise [Weft.Net.Error].
