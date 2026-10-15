@@ -141,14 +141,16 @@ val linger : t -> max:int -> unit
     more input. On Linux and in the simulator, a close of a socket with unread
     input sends a reset, and the reset can delete our last bytes before the peer
     reads them. Thus [linger] calls {!shutdown_send} first. Then it reads and
-    discards the input until the end of the stream, for at most [max] bytes. It
-    stops at the read deadline of [flow]. It first sets the read timeout of
-    [flow] to [None], because each read of the linger is a new call. The flow
-    ends after the linger, so no caller needs the old timeout. It ignores
-    {!Timeout} and {!Closed}. It does not catch [Weft.Fiber.Cancelled]. Set the
-    read deadline before the call, and close [flow] after it. No other fiber can
-    read [flow] during the call. RFC 9112 section 9.6 gives this procedure for
-    HTTP. *)
+    discards the input until the end of the stream, for at most [max] bytes. RFC
+    9112 section 9.6 gives this procedure for HTTP.
+
+    [linger] stops at the read deadline of [flow]. It first sets the read
+    timeout of [flow] to [None], because each read of the linger is a new call.
+    The flow ends after the linger, so no caller needs the old timeout. It
+    ignores {!Timeout} and {!Closed}, but not [Weft.Fiber.Cancelled].
+
+    Set the read deadline before the call, and close [flow] after it. No other
+    fiber can read [flow] during the call. *)
 
 (** {1:derived Derived flows} *)
 

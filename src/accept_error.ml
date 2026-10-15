@@ -11,7 +11,9 @@ let classify : Weft.Net.error -> t = function
       | "EOPNOTSUPP"
       | "ENETUNREACH"
       | "EPERM"
-      (* Not in the name table of weft: it gives the text of strerror. *)
+      (* The name table of weft 4cb5868 has no entry for the next three errors,
+         so weft gives their strerror text. The names stay for a weft that adds
+         them to its table. *)
       | "EPROTO"
       | "Protocol error"
       | "ENONET"
