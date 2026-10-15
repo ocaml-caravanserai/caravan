@@ -2236,6 +2236,116 @@ let handler_error_tests =
             |} )
     ]
 
+(* The read deadlines of each phase on a Tcp flow (plan-m2 K20 item 3). H is the
+   header timeout, R is the read timeout and I is the idle timeout. H and R are
+   less than I. *)
+let deadline_tests =
+  let header_h = Span.s 3 and read_r = Span.s 4 in
+  let config =
+    { Config.default with
+      date_header= false
+    ; header_timeout= header_h
+    ; read_timeout= read_r
+    ; idle_timeout= Span.s 10 }
+  in
+  let ignored =
+    "HTTP/1.1 200 OK\r\n\
+     Content-Type: text/plain; charset=utf-8\r\n\
+     Content-Length: 7\r\n\
+     \r\n\
+     ignored"
+  in
+  let request_timeout =
+    "HTTP/1.1 408 Request Timeout\r\n\
+     Content-Type: text/plain; charset=utf-8\r\n\
+     Content-Length: 16\r\n\
+     Connection: close\r\n\
+     \r\n\
+     Request Timeout\n"
+  in
+  (* [on_tcp sim f] runs the engine on the server side of a Tcp pair, and [f s
+     client] on the client side. Then the client closes, and the engine must end
+     with no error. *)
+  let on_tcp sim f =
+    Server_support.with_flows sim
+    @@ fun ~server ~client ->
+    let errors = ref [] in
+    let ctx = ctx (config_for config errors ~watch:true) in
+    Fiber.scope (fun s ->
+        let c = engine s ctx server in
+        f s client ; Flow.close client ; Sim_support.await c ) ;
+    equal (list string) ~msg:"errors" [] !errors
+  in
+  let response client expected =
+    equal string ~msg:"the response" expected
+      (Server_support.read_exactly client (String.length expected))
+  in
+  group "H1_server deadlines on Tcp"
+    [ test "a head that comes one byte at a time gets 408 at the header timeout"
+        (fun () ->
+          Sim_support.manual
+          @@ fun sim ->
+          on_tcp sim
+          @@ fun s client ->
+          let t0 = Time.now Mono in
+          let head = get "/" in
+          let writer =
+            Sim_support.call ~name:"client" s (fun () ->
+                String.iter
+                  (fun c ->
+                    Flow.write_string client (String.make 1 c) ;
+                    Time.sleep Mono (Span.s 1) )
+                  head )
+          in
+          let reader =
+            Sim_support.call ~name:"reader" s (fun () ->
+                response client request_timeout )
+          in
+          Sim_support.ends_at sim ~t0 header_h reader ;
+          Sim_support.cancel writer )
+    ; test "the second head of a connection gets its own header timeout"
+        (fun () ->
+          Sim_support.manual
+          @@ fun sim ->
+          on_tcp sim
+          @@ fun _ client ->
+          (* Each head comes in two parts, 1 s apart. *)
+          let request () =
+            Flow.write_string client "GET / HTTP/1.1\r\n" ;
+            Sim_support.advance sim (Span.s 1) ;
+            Flow.write_string client "Host: a.example\r\n\r\n" ;
+            response client hello
+          in
+          request () ;
+          (* More than H, less than I. *)
+          Sim_support.advance sim (Span.s 5) ;
+          request () )
+    ; test "the second drain of a connection gets its own drain deadline"
+        (fun () ->
+          Sim_support.manual
+          @@ fun sim ->
+          on_tcp sim
+          @@ fun _ client ->
+          (* The handler does not read the body. The second half of the body
+             comes 1 s after the response, in the drain. *)
+          let request () =
+            Flow.write_string client
+              "POST /ignore HTTP/1.1\r\n\
+               Host: a.example\r\n\
+               Content-Length: 10\r\n\
+               \r\n\
+               01234" ;
+            response client ignored ;
+            Sim_support.advance sim (Span.s 1) ;
+            Flow.write_string client "56789"
+          in
+          request () ;
+          (* More than R, less than I. *)
+          Sim_support.advance sim (Span.s 5) ;
+          request () ;
+          Flow.write_string client (get "/") ;
+          response client hello ) ]
+
 let () =
   exit
     (Windtrap.run "h1_server"
@@ -2245,4 +2355,5 @@ let () =
        ; disconnect_tests
        ; smuggling_tests
        ; race_tests
-       ; handler_error_tests ] )
+       ; handler_error_tests
+       ; deadline_tests ] )
