@@ -491,6 +491,24 @@ let timeout_tests =
           @@ fun s ->
           let reader = call s (fun () -> read_one server) in
           raises Flow.Timeout (fun () -> ends_at sim ~t0 (Span.s 5) reader) )
+    ; (* The byte makes an edge, but the raw read of the test takes the byte
+         first. Thus the read wakes, finds no data and waits again. *)
+      test "a stale wake keeps the read timeout of the call" (fun () ->
+          manual
+          @@ fun sim ->
+          with_pair sim
+          @@ fun client sock ->
+          let server = Tcp.flow sock in
+          Flow.set_read_timeout server (Some (Span.s 5)) ;
+          let t0 = Time.now Mono in
+          Fiber.scope
+          @@ fun s ->
+          let reader = waiting_read sim s server in
+          advance_to sim (t0 +: Span.s 3) ;
+          ignore (Net.write_now client (Bytes.of_string "x") 0 1) ;
+          equal (option int) ~msg:"the raw read takes the byte" (Some 1)
+            (Net.read_now sock (Bytes.create 1) 0 1) ;
+          raises Flow.Timeout (fun () -> ends_at sim ~t0 (Span.s 5) reader) )
     ; test "a write timeout holds for the whole write call" (fun () ->
           manual
           @@ fun sim ->
