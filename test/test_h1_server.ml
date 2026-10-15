@@ -2190,6 +2190,52 @@ let race_tests =
           equal (list string) ~msg:"errors" [] !errors ;
           equal string ~msg:"no response" "" (m.output ()) ) ]
 
+(* The exceptions of a handler that the engine must not take for a cancel of the
+   connection (plan-m2 K22, K23 and server 5.2 rev 2). *)
+let handler_error_tests =
+  group "H1_server handler errors"
+    [ test "a handler that raises Promise.Cancelled is reported" (fun () ->
+          expect (show (get "/cancelled-child"))
+          @@ __POS_OF__
+               {|
+            HTTP/1.1 500 Internal Server Error\r\n
+            Content-Type: text/plain; charset=utf-8\r\n
+            Content-Length: 22\r\n
+            Connection: close\r\n
+            \r\n
+            Internal Server Error
+            [FIN]
+            ! Weft__Promise.Cancelled
+            |} )
+    ; test "a handler that raises Scope_closed is reported" (fun () ->
+          expect (show (get "/ended-scope"))
+          @@ __POS_OF__
+               {|
+            HTTP/1.1 500 Internal Server Error\r\n
+            Content-Type: text/plain; charset=utf-8\r\n
+            Content-Length: 22\r\n
+            Connection: close\r\n
+            \r\n
+            Internal Server Error
+            [FIN]
+            ! Weft__Sched.Scope_closed
+            |} )
+    ; test "a handler that fails after its connection is cancelled is reported"
+        (fun () ->
+          (* The cancel comes when the handler waits, and the client does not
+             leave. *)
+          holding := Ivar.create () ;
+          expect
+            (show
+               ~cancel_on:(fun () -> Ivar.read !holding)
+               (get "/hold-cleanup-fails") )
+          @@ __POS_OF__
+               {|
+            ! Failure("cleanup failed")
+            [handler cancelled]
+            |} )
+    ]
+
 let () =
   exit
     (Windtrap.run "h1_server"
@@ -2198,4 +2244,5 @@ let () =
        ; upgrade_tests
        ; disconnect_tests
        ; smuggling_tests
-       ; race_tests ] )
+       ; race_tests
+       ; handler_error_tests ] )
