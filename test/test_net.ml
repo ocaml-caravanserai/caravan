@@ -459,7 +459,35 @@ let emfile_tests =
                 (Sim_support.ended sim waiting) ;
               Sim_support.await waiting ) ;
           Weft_sim.set_fd_limit sim None ;
-          Flow.close c ) ]
+          Flow.close c )
+    ; test "at the fd limit with no client, the server reports EMFILE one time"
+        (fun () ->
+          Sim_support.manual
+          @@ fun sim ->
+          let config, errors = collect config in
+          let count () = List.length (Atomic.get errors) in
+          with_server ~config
+          @@ fun server ->
+          (* The server fiber did not run yet: its first accept fails. *)
+          Weft_sim.set_fd_limit sim (Some (Weft_sim.open_fds sim)) ;
+          Sim_support.advance sim (Span.s 1) ;
+          equal int ~msg:"errors after the first second" 1 (count ()) ;
+          Weft_sim.set_fd_limit sim None ;
+          let c, r = connect server in
+          Flow.write_string c (get ~conn:"close" "/") ;
+          Fiber.scope (fun s ->
+              let response = Sim_support.call s (fun () -> read_response r) in
+              (* The next accept after the pause gets the connection. *)
+              Sim_support.advance sim (Span.ms 100) ;
+              equal string {|200 "hello" close|} (Sim_support.await response) ) ;
+          Flow.close c ;
+          (* A new series: one fd for the client socket. *)
+          Weft_sim.set_fd_limit sim (Some (Weft_sim.open_fds sim + 1)) ;
+          let c2 = Tcp.connect (Server.local_addr server) in
+          Sim_support.advance sim (Span.s 1) ;
+          equal int ~msg:"errors after the second series" 2 (count ()) ;
+          Weft_sim.set_fd_limit sim None ;
+          Flow.close c2 ) ]
 
 (* The HTTP/1.1 deadlines over the server, in manual mode, with the spans of
    [timed_config]. *)
