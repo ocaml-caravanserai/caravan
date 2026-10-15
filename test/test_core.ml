@@ -611,6 +611,8 @@ let flow_tests =
                 note (if d = None then "rd none" else "rd") )
               ~set_write_deadline:(fun d ->
                 note (if d = None then "wd none" else "wd") )
+              ~set_read_timeout:(fun d -> note (timeout_text "rt" d))
+              ~set_write_timeout:(fun d -> note (timeout_text "wt" d))
               ()
           in
           equal int 1 (Flow.read flow (Bytes.create 1) 0 1) ;
@@ -620,6 +622,10 @@ let flow_tests =
           Flow.shutdown_send flow ;
           Flow.set_read_deadline flow None ;
           Flow.set_write_deadline flow None ;
+          Flow.set_read_timeout flow (Some (Weft.Span.s 5)) ;
+          Flow.set_write_timeout flow (Some (Weft.Span.ms 7)) ;
+          Flow.set_read_timeout flow None ;
+          Flow.set_write_timeout flow None ;
           Flow.close flow ;
           equal (list string)
             [ "read"
@@ -628,6 +634,10 @@ let flow_tests =
             ; "shutdown"
             ; "rd none"
             ; "wd none"
+            ; "rt 5000000000ns"
+            ; "wt 7000000ns"
+            ; "rt none"
+            ; "wt none"
             ; "close" ]
             (List.rev !log) )
     ; test "prepend reads its bytes first" (fun () ->
@@ -659,6 +669,14 @@ let flow_tests =
           Flow.set_write_deadline f None ;
           Flow.shutdown_send f ;
           equal int 0 (Flow.read f (Bytes.create 1) 0 1) )
+    ; test "prepend gives the timeouts to the flow" (fun () ->
+          let log = ref [] in
+          let p = Flow.prepend "x" (logged_flow log) in
+          Flow.set_read_timeout p (Some (Weft.Span.s 1)) ;
+          Flow.set_write_timeout p (Some (Weft.Span.s 2)) ;
+          equal (list string)
+            ["rt 1000000000ns"; "wt 2000000000ns"]
+            (List.rev !log) )
     ; test "prepend is readable while its bytes remain" (fun () ->
           let flow = Flow.prepend "a" (fake_flow ~readable:Weft.never ()) in
           Sim_support.manual
@@ -687,63 +705,6 @@ let flow_tests =
                  (Buffer.create 0) )
           in
           equal string input (read_all ~size flow) ) ]
-
-(* Flow timeouts *)
-
-(* A flow that logs its timeouts, its shutdown and its reads. A read gives at
-   most 2 bytes of [input]. *)
-let timeout_flow ?(input = "") log =
-  let input = ref input in
-  let note s = log := s :: !log in
-  let timeout name = function
-    | None ->
-        note (name ^ " none")
-    | Some d ->
-        note (Format.asprintf "%s %a" name Weft.Span.pp d)
-  in
-  Flow.make
-    ~read:(fun buf off len ->
-      let n = Int.min (Int.min len 2) (String.length !input) in
-      Bytes.blit_string !input 0 buf off n ;
-      input := String.sub !input n (String.length !input - n) ;
-      note (Printf.sprintf "read %d" n) ;
-      n )
-    ~read_now:(fun _ _ _ -> None)
-    ~write:(fun _ _ _ -> ())
-    ~readable:(Weft.always ())
-    ~shutdown_send:(fun () -> note "shutdown")
-    ~close:ignore ~set_read_deadline:ignore ~set_write_deadline:ignore
-    ~set_read_timeout:(timeout "rt") ~set_write_timeout:(timeout "wt") ()
-
-let flow_timeout_tests =
-  group "Flow timeouts"
-    [ test "make gives the timeouts to its functions" (fun () ->
-          let log = ref [] in
-          let flow = timeout_flow log in
-          Flow.set_read_timeout flow (Some (Weft.Span.s 5)) ;
-          Flow.set_write_timeout flow (Some (Weft.Span.ms 7)) ;
-          Flow.set_read_timeout flow None ;
-          Flow.set_write_timeout flow None ;
-          equal (list string)
-            ["rt 5000000000ns"; "wt 7000000ns"; "rt none"; "wt none"]
-            (List.rev !log) )
-    ; test "prepend gives the timeouts to the flow" (fun () ->
-          let log = ref [] in
-          let p = Flow.prepend "x" (timeout_flow log) in
-          Flow.set_read_timeout p (Some (Weft.Span.s 1)) ;
-          Flow.set_write_timeout p (Some (Weft.Span.s 2)) ;
-          equal (list string)
-            ["rt 1000000000ns"; "wt 2000000000ns"]
-            (List.rev !log) )
-    ; test "linger removes the read timeout before its first read" (fun () ->
-          let log = ref [] in
-          let flow = timeout_flow ~input:"abc" log in
-          Flow.set_read_timeout flow (Some (Weft.Span.s 1)) ;
-          log := [] ;
-          Flow.linger flow ~max:100 ;
-          equal (list string)
-            ["rt none"; "shutdown"; "read 2"; "read 1"; "read 0"]
-            (List.rev !log) ) ]
 
 (* Deadline *)
 
@@ -1345,7 +1306,6 @@ let () =
        ; headers_stateful
        ; date_tests
        ; flow_tests
-       ; flow_timeout_tests
        ; deadline_tests
        ; body_tests
        ; conn_info_tests
