@@ -446,8 +446,9 @@ let other_fiber_tests =
           Flow.close server ;
           raises Flow.Closed (fun () -> await waiter) ) ]
 
-(* A read with the read deadline [t0 + deadline] and the read timeout [timeout].
-   It must end with Timeout at [t0 + ends]. *)
+(* [read_ends_at ~deadline ~timeout ~ends] does a read with the read deadline
+   [t0 + deadline] and the read timeout [timeout]. The read must end with
+   Timeout at [t0 + ends]. *)
 let read_ends_at ~deadline ~timeout ~ends =
   let open Sim_support in
   manual
