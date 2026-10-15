@@ -2117,6 +2117,79 @@ let smuggling_tests =
           (* The default handler would answer /smuggled with "hello". *)
           is_true ~msg:out (not (contains out "hello")) ) ]
 
+(* The response of the default handler. *)
+let hello =
+  "HTTP/1.1 200 OK\r\n\
+   Content-Type: text/plain; charset=utf-8\r\n\
+   Content-Length: 5\r\n\
+   \r\n\
+   hello"
+
+(* The orders that weft can select at random (plan-m2 K23, K26 and server 5.2
+   rev 2). *)
+let race_tests =
+  let config errors =
+    config_for {Config.default with date_header= false} errors ~watch:false
+  in
+  group "H1_server races"
+    [ test "race: a stop that comes with input starts no new exchange" (fun () ->
+          (* The stop and the input are ready at the same wait. The engine reads
+             the request and lingers, or it closes with no read. *)
+          let input = get "/" in
+          let paths = ref [] in
+          Sim_support.race (fun _ ->
+              let m = memory input and errors = ref [] in
+              let checks = ref 0 in
+              (* [false] at the first check, before the wait. *)
+              let is_stopping () = incr checks ; !checks > 1 in
+              Private.H1_server.serve
+                (ctx ~stopping:(always ()) ~is_stopping (config errors))
+                m.flow handler ;
+              let out = m.output () in
+              let stop_path =
+                Printf.sprintf "[unread %d]" (String.length input)
+              in
+              if not (List.mem out ["[FIN]"; stop_path]) then
+                failf "the engine wrote %S" out ;
+              equal (list string) ~msg:"errors" [] !errors ;
+              if not (List.mem out !paths) then paths := out :: !paths ) ;
+          (* A replay of one seed takes one path only. *)
+          if Option.is_none (Sys.getenv_opt "CARAVAN_SEED") then
+            equal int ~msg:"the two paths occur over the seeds" 2
+              (List.length !paths) )
+    ; test
+        "race: input and a passed idle deadline at the same time: the request \
+         is served" (fun () ->
+          Sim_support.race (fun _ ->
+              let m = memory (get "/") and errors = ref [] in
+              let config = {(config errors) with header_timeout= Span.zero} in
+              Private.H1_server.serve (ctx config) m.flow handler ;
+              equal string ~msg:"the response" hello (m.output ()) ;
+              equal (list string) ~msg:"errors" [] !errors ) )
+    ; test "a cancel right after the input is ready reports no error" (fun () ->
+          (* The fill of [input] commits the wait of the engine. The cancel
+             comes before the engine continues (probe P4 of the plan review).
+             The engine then reads the request with no wait, and the fork of the
+             exchange gives Scope_closed. *)
+          let input = Ivar.create () in
+          let m = memory ~ready:input (get "/") and errors = ref [] in
+          Sim_support.run (fun sim ->
+              Fiber.scope (fun s ->
+                  let c = engine s (ctx (config errors)) m.flow in
+                  is_false ~msg:"the engine waits for input"
+                    (Sim_support.ended sim c) ;
+                  Ivar.fill input () ;
+                  Sim_support.cancel c ;
+                  (* As the server, which forks each connection with
+                     fork_isolated. *)
+                  match Sim_support.await c with
+                  | () | (exception Promise.Cancelled) ->
+                      ()
+                  | exception e ->
+                      errors := Printexc.to_string e :: !errors ) ) ;
+          equal (list string) ~msg:"errors" [] !errors ;
+          equal string ~msg:"no response" "" (m.output ()) ) ]
+
 let () =
   exit
     (Windtrap.run "h1_server"
@@ -2124,4 +2197,5 @@ let () =
        ; timeout_tests
        ; upgrade_tests
        ; disconnect_tests
-       ; smuggling_tests ] )
+       ; smuggling_tests
+       ; race_tests ] )
