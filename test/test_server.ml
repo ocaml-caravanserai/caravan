@@ -643,7 +643,32 @@ let signal_tests =
                  end the program. *)
               Weft_sim.signal sim Signal.SIGINT ;
               Weft_sim.settle sim ;
-              Flow.close flow ) ) ]
+              Flow.close flow ) )
+    ; test "two signals in one commit abort at once" (fun () ->
+          signal_run
+          @@ fun sim ->
+          let m = marks () in
+          Fiber.scope
+          @@ fun sw ->
+          let server =
+            Server.start ~config ~engine:fake sw (signal_handler m)
+          in
+          let flow, r = connect server in
+          Flow.write_string flow (get "/stuck") ;
+          sync (Ivar.read m.started) ;
+          (* No fiber waits for the signals: the world adds them to one count,
+             and the first commit of stop_on_signals takes the count 2. *)
+          Weft_sim.signal sim Signal.SIGINT ;
+          Weft_sim.signal sim Signal.SIGINT ;
+          Weft_sim.settle sim ;
+          Fiber.fork_daemon ~name:"signals" sw (fun () ->
+              Server.stop_on_signals server ) ;
+          Weft_sim.settle sim ;
+          is_true ~msg:"the handler is cancelled at once"
+            (Ivar.peek m.cancelled <> None) ;
+          is_true ~msg:"no response" (is_eof r) ;
+          Server.wait server ;
+          Flow.close flow ) ]
 
 let () =
   exit
