@@ -121,13 +121,12 @@ let connect addr =
 module Listener = struct
   type t = {sock: Net.t; addr: Net.addr}
 
+  (* No handler closes [sock]: Net.local_addr does not wait, thus a cancel
+     cannot stop it. We know of no failure of getsockname(2) on a new
+     listener. *)
   let listen ?(backlog = 1024) addr =
     let sock = Net.listen ~backlog addr in
-    match Net.local_addr sock with
-    | addr ->
-        {sock; addr}
-    | exception e ->
-        Net.close sock ; raise e
+    {sock; addr= Net.local_addr sock}
 
   let addr l = l.addr
 
