@@ -1,10 +1,10 @@
-; The modules of the server and of Tcp do not build at C1a: they come back in
-; later checkpoints of M2.
+; The modules of the server do not build at C1b: they come back in a later
+; checkpoint of M2.
 
 (library
  (name caravan)
  (public_name caravan)
- (modules :standard \ engine h1_server server stop_signal tcp)
+ (modules :standard \ engine h1_server server stop_signal)
  (libraries weft http-date)
  (instrumentation
   (backend ppx_windtrap.mutate))

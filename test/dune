@@ -1,16 +1,23 @@
-; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoint C1a.
+; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoint C1b.
 ; The other suites and the executables come back in later checkpoints.
 
 (tests
- (names test_core)
- (modules test_core)
- (libraries caravan sim_support weft weft.sim windtrap http-date)
+ (names test_core test_tcp)
+ (modules test_core test_tcp)
+ (libraries
+  caravan
+  server_support
+  sim_support
+  weft
+  weft.sim
+  windtrap
+  http-date)
  (deps
   (glob_files ../src/*.ml)
   (glob_files ../client/*.ml)
   (glob_files ../websocket/*.ml)))
 
-; The helpers of the caravan tests on the simulator. At C1a it has only the
+; The helpers of the caravan tests on the simulator. At C1b it has only the
 ; core helpers. The server helpers come at C2b.
 
 (library

@@ -1,0 +1,325 @@
+(* The tests of Tcp on the simulator of weft (core spec 5.2). Each test runs in
+   Sim_support: 1 seed and 1 domain, except a test whose name starts with
+   "race:". *)
+
+open Windtrap
+open Weft
+open Caravan
+
+let with_flows = Server_support.with_flows
+
+let big = Server_support.big
+
+let read_all flow =
+  let buf = Bytes.create 65536 and out = Buffer.create 65536 in
+  let rec loop () =
+    match Flow.read flow buf 0 (Bytes.length buf) with
+    | 0 ->
+        Buffer.contents out
+    | n ->
+        Buffer.add_subbytes out buf 0 n ;
+        loop ()
+  in
+  loop ()
+
+let read_exactly flow n =
+  let buf = Bytes.create n in
+  let rec loop got =
+    if got < n then loop (got + Flow.read flow buf got (n - got))
+  in
+  loop 0 ; Bytes.to_string buf
+
+let read_one flow = Flow.read flow (Bytes.create 1) 0 1
+
+(* A write of [big] bytes. It waits when the peer does not read. *)
+let write_big flow = Flow.write flow (Bytes.make big 'x') 0 big
+
+(* The time 1 ns before [t]. *)
+let just_before t = Sim_support.(t +: Span.ns (-1))
+
+(* A read of 1 byte in [s] that waits, after a settle. *)
+let waiting_read sim s flow =
+  let reader = Sim_support.call ~name:"reader" s (fun () -> read_one flow) in
+  is_false ~msg:"the read waits" (Sim_support.ended sim reader) ;
+  reader
+
+(* A write of [big] bytes in [s] that waits, after a settle. *)
+let waiting_write sim s flow =
+  let writer = Sim_support.call ~name:"writer" s (fun () -> write_big flow) in
+  is_false ~msg:"the write waits" (Sim_support.ended sim writer) ;
+  writer
+
+(* A read of [flow] that waits until a byte of [client] comes 1 ns before the
+   read deadline, then a second read that ends at the deadline. *)
+let byte_before_deadline sim ~client flow =
+  let open Sim_support in
+  let t0 = Time.now Mono in
+  let l = Span.s 11 in
+  Flow.set_read_deadline flow (Some (t0 +: l)) ;
+  Fiber.scope
+  @@ fun s ->
+  let first = waiting_read sim s flow in
+  advance_to sim (just_before (t0 +: l)) ;
+  is_false ~msg:"no end before the byte" (ended sim first) ;
+  Flow.write_string client "x" ;
+  is_true ~msg:"the byte ends the read" (ended sim first) ;
+  equal int 1 (await first) ;
+  let second = call s (fun () -> read_one flow) in
+  raises Flow.Timeout (fun () -> ends_at sim ~t0 l second)
+
+let tcp_tests =
+  let open Sim_support in
+  group "Tcp"
+    [ test "a request and its echo" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          Flow.write_string client "ping" ;
+          equal string "ping" (read_exactly server 4) ;
+          Flow.write_string server "pong" ;
+          equal string "pong" (read_exactly client 4) )
+    ; test "read_now does not wait for input" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          let buf = Bytes.create 8 in
+          let now () = Flow.read_now server buf 0 8 in
+          (* An event can come with no input. *)
+          let rec next () =
+            sync (Flow.readable server) ;
+            match now () with None -> next () | r -> r
+          in
+          let before = now () in
+          Flow.write_string client "hi" ;
+          let data = next () in
+          Flow.shutdown_send client ;
+          let last = next () in
+          equal (list (option int)) [None; Some 2; Some 0] [before; data; last] )
+    ; test "half-close: the peer reads the end and can still answer" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          Flow.write_string client "request" ;
+          Flow.shutdown_send client ;
+          equal string "request" (read_all server) ;
+          Flow.write_string server "response" ;
+          Flow.shutdown_send server ;
+          equal string "response" (read_all client) )
+    ; test "4 MiB each way at once" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          let data =
+            String.init (4 * 1024 * 1024) (fun i -> Char.chr (i land 0xff))
+          in
+          Fiber.scope
+          @@ fun s ->
+          let send flow =
+            call s (fun () ->
+                Flow.write_string flow data ;
+                Flow.shutdown_send flow )
+          in
+          let s1 = send client and s2 = send server in
+          let r1 = call s (fun () -> read_all server) in
+          let r2 = call s (fun () -> read_all client) in
+          await s1 ;
+          await s2 ;
+          is_true ~msg:"the server got it" (String.equal data (await r1)) ;
+          is_true ~msg:"the client got it" (String.equal data (await r2)) )
+    ; test "a read deadline ends a wait with Timeout" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          let t0 = Time.now Mono in
+          Flow.set_read_deadline server (Some (t0 +: Span.s 5)) ;
+          Fiber.scope (fun s ->
+              let reader = call s (fun () -> read_one server) in
+              raises Flow.Timeout (fun () -> ends_at sim ~t0 (Span.s 5) reader) ) ;
+          (* A deadline at the time now has passed. *)
+          Flow.set_read_deadline server (Some (Time.now Mono)) ;
+          raises Flow.Timeout (fun () -> read_one server) )
+    ; test "a byte 1 ns before the deadline, then a Timeout at it" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client -> byte_before_deadline sim ~client server )
+    ; test "a wrapper flow gets the deadline of its inner flow" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          let wrapper = (Server_support.counted server).flow in
+          byte_before_deadline sim ~client wrapper )
+    ; test "without a deadline a read waits for data" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          let t0 = Time.now Mono in
+          Flow.set_read_deadline server (Some (t0 +: Span.s 5)) ;
+          Flow.set_read_deadline server None ;
+          Fiber.scope
+          @@ fun s ->
+          let reader = call s (fun () -> read_exactly server 4) in
+          (* After the deadline that the read does not have. *)
+          advance_to sim (t0 +: Span.s 10) ;
+          is_false ~msg:"no end" (ended sim reader) ;
+          Flow.write_string client "late" ;
+          equal string "late" (await reader) )
+    ; test "a write deadline ends a blocked write with Timeout" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          let t0 = Time.now Mono in
+          Flow.set_write_deadline server (Some (t0 +: Span.s 5)) ;
+          Fiber.scope
+          @@ fun s ->
+          (* The client does not read: the write waits with the deadline. *)
+          let writer = call s (fun () -> write_big server) in
+          raises Flow.Timeout (fun () -> ends_at sim ~t0 (Span.s 5) writer) )
+    ; (* A deadline from a different fiber gets to a read or a write that waits
+         already. The wait starts with d1. Then the test sets an earlier d2,
+         then no deadline, then d3. *)
+      test "a new deadline ends a read that waits" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          let t0 = Time.now Mono in
+          Flow.set_read_deadline server (Some (t0 +: Span.s 10)) ;
+          Fiber.scope
+          @@ fun s ->
+          let reader = waiting_read sim s server in
+          Flow.set_read_deadline server (Some (t0 +: Span.s 5)) ;
+          advance_to sim (just_before (t0 +: Span.s 5)) ;
+          is_false ~msg:"no end before d2" (ended sim reader) ;
+          Flow.set_read_deadline server None ;
+          advance_to sim (t0 +: Span.s 11) ;
+          is_false ~msg:"no end with no deadline" (ended sim reader) ;
+          let t1 = Time.now Mono in
+          Flow.set_read_deadline server (Some (t1 +: Span.s 2)) ;
+          raises Flow.Timeout (fun () -> ends_at sim ~t0:t1 (Span.s 2) reader) )
+    ; test "a new deadline ends a write that waits" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          let t0 = Time.now Mono in
+          Flow.set_write_deadline server (Some (t0 +: Span.s 10)) ;
+          Fiber.scope
+          @@ fun s ->
+          let writer = waiting_write sim s server in
+          Flow.set_write_deadline server (Some (t0 +: Span.s 5)) ;
+          advance_to sim (just_before (t0 +: Span.s 5)) ;
+          is_false ~msg:"no end before d2" (ended sim writer) ;
+          Flow.set_write_deadline server None ;
+          advance_to sim (t0 +: Span.s 11) ;
+          is_false ~msg:"no end with no deadline" (ended sim writer) ;
+          let t1 = Time.now Mono in
+          Flow.set_write_deadline server (Some (t1 +: Span.s 2)) ;
+          raises Flow.Timeout (fun () -> ends_at sim ~t0:t1 (Span.s 2) writer) )
+    ; test "a deadline removed from a read that waits stops it no more"
+        (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          let t0 = Time.now Mono in
+          Flow.set_read_deadline server (Some (t0 +: Span.s 5)) ;
+          Fiber.scope
+          @@ fun s ->
+          let reader = call s (fun () -> read_exactly server 4) in
+          is_false ~msg:"the read waits" (ended sim reader) ;
+          Flow.set_read_deadline server None ;
+          advance sim (Span.s 10) ;
+          is_false ~msg:"no end" (ended sim reader) ;
+          Flow.write_string client "late" ;
+          equal string "late" (await reader) )
+    ; test "writing to a closed peer raises Closed" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          Flow.close server ;
+          Weft_sim.settle sim ;
+          raises Flow.Closed (fun () -> Flow.write_string client "x") )
+    ; test "a reset connection raises Closed, shutdown_send then does nothing"
+        (fun () ->
+          run
+          @@ fun sim ->
+          with_pair sim
+          @@ fun client server ->
+          let server = Tcp.flow server in
+          Net.reset client ;
+          (* The reset makes the socket readable. *)
+          sync (Flow.readable server) ;
+          raises Flow.Closed (fun () -> read_one server) ;
+          Flow.shutdown_send server ;
+          Flow.close server )
+    ; test "reset makes the peer see a reset, not the end of the stream"
+        (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          Flow.write_string server "cut" ;
+          Flow.reset server ;
+          equal string "cut" (read_exactly client 3) ;
+          raises Flow.Closed (fun () -> read_one client) )
+    ; test "cancelling a blocked read" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          Fiber.scope (fun s ->
+              let reader = waiting_read sim s server in
+              cancel reader ;
+              raises Promise.Cancelled (fun () -> await reader) ) ;
+          Flow.close server ;
+          raises Flow.Closed (fun () -> read_one server) )
+    ; test "a close ends a read that waits with Closed" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          Fiber.scope
+          @@ fun s ->
+          let reader = waiting_read sim s server in
+          Flow.close server ;
+          raises Flow.Closed (fun () -> await reader) )
+    ; (* The check of a passed deadline in the wait of Tcp. The read waits with
+         d1. With no sync between, the test sets a deadline that has passed and
+         closes the flow. The set wakes the read first. Then the check gives
+         Timeout. Without the check, the choose of the wait has two ready
+         branches (the readiness after the close, and the passed deadline), and
+         some seeds give Closed. *)
+      test "race: a passed deadline wins over a close" (fun () ->
+          race
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          Flow.set_read_deadline server (Some (Time.now Mono +: Span.s 100)) ;
+          Fiber.scope
+          @@ fun s ->
+          let reader = waiting_read sim s server in
+          Flow.set_read_deadline server (Some (Time.now Mono)) ;
+          Flow.close server ;
+          raises Flow.Timeout (fun () -> await reader) )
+    ; test "a close ends a write that waits with Closed" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          Fiber.scope
+          @@ fun s ->
+          let writer = waiting_write sim s server in
+          Flow.close server ;
+          raises Flow.Closed (fun () -> await writer) ) ]
+
+let () = exit (Windtrap.run "tcp" [tcp_tests])

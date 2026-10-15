@@ -16,6 +16,7 @@ module Handler = Handler
 
 (** {1:transport Transport} *)
 
+module Tcp = Tcp
 module Config = Config
 
 (**/**)
@@ -24,6 +25,7 @@ module Config = Config
 module Private : sig
   module Date = Date
   module Deadline = Deadline
+  module Cancel = Cancel
   module Buf_reader = Buf_reader
   module Buf_writer = Buf_writer
   module H1_error = H1_error

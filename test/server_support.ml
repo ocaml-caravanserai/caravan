@@ -1,6 +1,5 @@
-(* The helpers of the caravan tests on the simulator. At C1a (plan-m2 K10) it
-   has only the core helpers. C1b adds [with_flows] on Tcp, and C2b adds the
-   server helpers. *)
+(* The helpers of the caravan tests on the simulator. At C1b (plan-m2 K10) it
+   has only the core helpers. C2b adds the server helpers. *)
 
 open Weft
 open Caravan
@@ -12,6 +11,13 @@ let loopback = Net.Tcp ("127.0.0.1", 0)
 (* More than the capacity of a socket of the simulator (64 KiB). Thus a write of
    [big] bytes that the peer does not read waits. *)
 let big = 256 * 1024
+
+(* [with_flows sim f] gives [f] the two sides of a TCP connection of the
+   simulator as flows of [Tcp.flow]. The two sockets close when [f] ends, also
+   when [f] raises. *)
+let with_flows sim f =
+  Sim_support.with_pair sim (fun client server ->
+      f ~server:(Tcp.flow server) ~client:(Tcp.flow client) )
 
 (* [inner] with counts, as proof that the code took data or set a deadline: the
    bytes that reads gave, and the calls of [set_write_deadline]. [write]
