@@ -399,4 +399,62 @@ let cancel_tests =
           equal span ~msg:"the end of the read after t0" (Span.s 5)
             (ended_after at ~t0) ) ]
 
-let () = exit (Windtrap.run "tcp" [tcp_tests; cancel_tests])
+let other_fiber_tests =
+  let open Sim_support in
+  group "Tcp events from another fiber"
+    [ test "race: a deadline set on another domain ends the wait at the deadline"
+        (fun () ->
+          race
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          let t0 = Time.now Mono in
+          let at = ref None in
+          Fiber.scope
+          @@ fun s ->
+          let reader =
+            call ~name:"reader" s (fun () ->
+                timed at (fun () -> read_one server) )
+          in
+          is_false ~msg:"the read waits" (ended sim reader) ;
+          let setter =
+            call ~name:"setter" s (fun () ->
+                Flow.set_read_deadline server (Some (Time.now Mono +: Span.s 1)) )
+          in
+          await setter ;
+          raises Flow.Timeout (fun () -> await reader) ;
+          equal span ~msg:"the end of the read after t0" (Span.s 1)
+            (ended_after at ~t0) )
+    ; test "race: a close on another domain ends a read that waits" (fun () ->
+          race
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          equal int ~msg:"the open fds before" 2 (Weft_sim.open_fds sim) ;
+          Fiber.scope (fun s ->
+              let reader = waiting_read sim s server in
+              let closer =
+                call ~name:"closer" s (fun () -> Flow.close server)
+              in
+              await closer ;
+              raises Flow.Closed (fun () -> await reader) ) ;
+          Weft_sim.settle sim ;
+          equal int ~msg:"the open fds after" 1 (Weft_sim.open_fds sim) )
+    ; (* The H1 engine waits for this event, and then reads with no wait. *)
+      test "readable is ready after a close from another fiber" (fun () ->
+          run
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          Fiber.scope
+          @@ fun s ->
+          let waiter =
+            call s (fun () ->
+                sync (Flow.readable server) ;
+                Flow.read_now server (Bytes.create 1) 0 1 )
+          in
+          is_false ~msg:"the fiber waits for readable" (ended sim waiter) ;
+          Flow.close server ;
+          raises Flow.Closed (fun () -> await waiter) ) ]
+
+let () = exit (Windtrap.run "tcp" [tcp_tests; cancel_tests; other_fiber_tests])
