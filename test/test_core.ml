@@ -581,14 +581,7 @@ let flow_tests =
     ; test "write rejects an invalid range before the write of the flow"
         (fun () ->
           let writes = ref 0 in
-          let flow =
-            Flow.make
-              ~read:(fun _ _ _ -> 0)
-              ~read_now:(fun _ _ _ -> Some 0)
-              ~write:(fun _ _ _ -> incr writes)
-              ~readable:(Weft.always ()) ~shutdown_send:ignore ~close:ignore
-              ~set_read_deadline:ignore ~set_write_deadline:ignore ()
-          in
+          let flow = fake_flow ~write:(fun _ _ _ -> incr writes) () in
           let buf = Bytes.create 4 in
           List.iter
             (fun (off, len) ->
