@@ -1,6 +1,6 @@
 (* Internal. HTTP/1.1 request bodies (RFC 9112 §6, §7), read from the
-   connection's buffered reader. [make] and the reads of a body run in a weft
-   fiber. *)
+   connection's buffered reader. The reads of a body run in a weft fiber. [make]
+   needs no fiber. *)
 
 val fixed : Buf_reader.t -> int -> Body.t
 (** [fixed r n] is the body of exactly [n] bytes read from [r], as declared by
