@@ -611,6 +611,46 @@ let option_tests =
           let accepted, _, client = connected "unix:/run/s" in
           Net.close accepted ; Flow.close client ) ]
 
+(* The result of a read of a Tcp flow whose socket got the error [e]. *)
+let read_after_fault sim e =
+  Sim_support.with_pair sim
+  @@ fun _client sock ->
+  let flow = Tcp.flow sock in
+  Weft_sim.fault sim sock e ;
+  match read_one flow with
+  | n ->
+      Printf.sprintf "read %d" n
+  | exception Flow.Closed ->
+      "Closed"
+  | exception Net.Error (Other m, _) ->
+      "Net.Error " ^ m
+  | exception Net.Error (_, _) ->
+      "Net.Error"
+
+let error_tests =
+  let open Sim_support in
+  group "Tcp errors"
+    [ test "an error that ends the connection raises Closed, another error not"
+        (fun () ->
+          run
+          @@ fun sim ->
+          equal (list string)
+            ["Closed"; "Closed"; "Closed"; "Closed"; "Net.Error EIO"]
+            (List.map (read_after_fault sim)
+               [ Net.Reset
+               ; Broken_pipe
+               ; Other "ENOTCONN"
+               ; Other "ECONNABORTED"
+               ; Other "EIO" ] ) )
+    ; (* A different fiber can close the socket after the check of Flow. *)
+      test "shutdown_send on a closed socket does nothing" (fun () ->
+          run
+          @@ fun sim ->
+          with_pair sim
+          @@ fun _client sock ->
+          let flow = Tcp.flow sock in
+          Net.close sock ; Flow.shutdown_send flow ) ]
+
 let () =
   exit
     (Windtrap.run "tcp"
@@ -619,4 +659,5 @@ let () =
        ; other_fiber_tests
        ; timeout_tests
        ; linger_tests
-       ; option_tests ] )
+       ; option_tests
+       ; error_tests ] )
