@@ -11,11 +11,7 @@
   weft
   weft.sim
   windtrap
-  http-date)
- (deps
-  (glob_files ../src/*.ml)
-  (glob_files ../client/*.ml)
-  (glob_files ../websocket/*.ml)))
+  http-date))
 
 ; The helpers of the caravan tests on the simulator. At C1b it has only the
 ; core helpers. The server helpers come at C2b.
@@ -23,7 +19,7 @@
 (library
  (name server_support)
  (modules server_support)
- (libraries caravan weft))
+ (libraries caravan weft weft.sim sim_support))
 
 ; The harness of the simulator. It has no dependency on caravan.
 
