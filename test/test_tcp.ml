@@ -575,19 +575,24 @@ let submit op =
   | Error _ ->
       fail "the world gave an error"
 
-(* The fd of the client of [accepted]. The simulator gives each new fd the next
-   number, and the socket of the connect comes just before the accepted socket.
-   The local address of the fd makes sure of this. *)
-let client_fd (accepted : Net.t) ~peer =
-  let fd = accepted.Weft.Private.Sched.os - 1 in
-  if submit (Weft.Private.Op.Local_addr fd) <> peer then
-    fail "the fd before the accepted socket is not the client" ;
-  fd
+(* [client_fd ~peer] is the fd whose local address is [peer]: the socket of the
+   client. The test asks the world about each fd from 0 to 1023, so it does not
+   depend on the order of the fds. *)
+let client_fd ~peer =
+  let open Weft.Private in
+  let local fd = World.perform "test_tcp" (World.Submit (Op.Local_addr fd)) in
+  let rec find fd =
+    if fd >= 1024 then fail "no fd has the address of the peer"
+    else if local fd = Ok peer then fd
+    else find (fd + 1)
+  in
+  find 0
 
 let option_tests =
   let open Sim_support in
   group "Tcp options"
-    [ test "accept and connect set TCP_NODELAY only on a TCP socket" (fun () ->
+    [ test "accept and connect set TCP_NODELAY, and a Unix socket gives no error"
+        (fun () ->
           run
           @@ fun sim ->
           Fiber.scope
@@ -603,11 +608,11 @@ let option_tests =
           is_true ~msg:"the accepted socket" (Net.get_option accepted No_delay) ;
           is_true ~msg:"the connected socket"
             (submit
-               (Weft.Private.Op.Get_option
-                  (client_fd accepted ~peer, Net.No_delay) ) ) ;
+               (Weft.Private.Op.Get_option (client_fd ~peer, Net.No_delay)) ) ;
           Net.close accepted ;
           Flow.close client ;
-          (* A Unix socket refuses the option: Tcp does not set it. *)
+          (* A Unix socket refuses the option. The accept and the connect give
+             no error. *)
           let accepted, _, client = connected "unix:/run/s" in
           Net.close accepted ; Flow.close client ) ]
 
