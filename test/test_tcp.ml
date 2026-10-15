@@ -457,4 +457,63 @@ let other_fiber_tests =
           Flow.close server ;
           raises Flow.Closed (fun () -> await waiter) ) ]
 
-let () = exit (Windtrap.run "tcp" [tcp_tests; cancel_tests; other_fiber_tests])
+(* A read with the read deadline [t0 + deadline] and the read timeout [timeout].
+   It must end with Timeout at [t0 + ends]. *)
+let read_ends_at ~deadline ~timeout ~ends =
+  let open Sim_support in
+  manual
+  @@ fun sim ->
+  with_flows sim
+  @@ fun ~server ~client:_ ->
+  let t0 = Time.now Mono in
+  Flow.set_read_deadline server (Some (t0 +: deadline)) ;
+  Flow.set_read_timeout server (Some timeout) ;
+  Fiber.scope
+  @@ fun s ->
+  let reader = call s (fun () -> read_one server) in
+  raises Flow.Timeout (fun () -> ends_at sim ~t0 ends reader)
+
+let timeout_tests =
+  let open Sim_support in
+  group "Tcp timeouts"
+    [ test
+        "a read timeout ends a read that waits, at the timeout after its first \
+         wait" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          Flow.set_read_timeout server (Some (Span.s 5)) ;
+          (* The timeout starts at the wait, not at the set. *)
+          advance sim (Span.s 1) ;
+          let t0 = Time.now Mono in
+          Fiber.scope
+          @@ fun s ->
+          let reader = call s (fun () -> read_one server) in
+          raises Flow.Timeout (fun () -> ends_at sim ~t0 (Span.s 5) reader) )
+    ; test "a write timeout holds for the whole write call" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          let t0 = Time.now Mono in
+          Flow.set_write_timeout server (Some (Span.s 5)) ;
+          Fiber.scope
+          @@ fun s ->
+          let writer = waiting_write sim s server in
+          advance_to sim (t0 +: Span.s 3) ;
+          (* The write continues, then waits again. *)
+          ignore (read_exactly client (64 * 1024)) ;
+          is_false ~msg:"the write waits again" (ended sim writer) ;
+          raises Flow.Timeout (fun () -> ends_at sim ~t0 (Span.s 5) writer) )
+    ; test "the earlier of the read deadline and the read timeout ends the wait"
+        (fun () ->
+          read_ends_at ~deadline:(Span.s 3) ~timeout:(Span.s 10)
+            ~ends:(Span.s 3) ;
+          read_ends_at ~deadline:(Span.s 10) ~timeout:(Span.s 3)
+            ~ends:(Span.s 3) ) ]
+
+let () =
+  exit
+    (Windtrap.run "tcp"
+       [tcp_tests; cancel_tests; other_fiber_tests; timeout_tests] )
