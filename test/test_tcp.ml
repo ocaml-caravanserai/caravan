@@ -56,7 +56,7 @@ let byte_before_deadline sim ~client flow =
   let second = call s (fun () -> read_one flow) in
   raises Flow.Timeout (fun () -> ends_at sim ~t0 l second)
 
-(* 4 MiB from each side to the other at the same time. *)
+(* [each_way sim] sends 4 MiB from each side to the other at the same time. *)
 let each_way sim =
   let open Sim_support in
   with_flows sim
@@ -317,7 +317,8 @@ let span = Server_support.span
    [f] raises. *)
 let timed at f = Fun.protect ~finally:(fun () -> at := Some (Time.now Mono)) f
 
-(* The time of the end of a call from [t0], after [timed]. *)
+(* [ended_after at ~t0] is the time from [t0] to the end of a call, after
+   [timed]. *)
 let ended_after at ~t0 =
   match !at with
   | Some t ->
@@ -327,7 +328,7 @@ let ended_after at ~t0 =
 
 let cancel_tests =
   let open Sim_support in
-  group "Tcp cancels and faults"
+  group "Tcp cancels, faults and passed deadlines"
     [ test "4 MiB each way at once, with short reads and writes" (fun () ->
           run
           @@ fun sim ->
