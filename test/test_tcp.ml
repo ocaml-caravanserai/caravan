@@ -565,7 +565,58 @@ let linger_tests =
           let linger = call s (fun () -> Flow.linger server ~max:100) in
           ends_at sim ~t0 (Span.s 5) linger ) ]
 
+(* The flow of Tcp.connect hides its socket. Thus the test asks the world about
+   the socket by its fd, with Weft.Private. *)
+let submit op =
+  let open Weft.Private in
+  match World.perform "test_tcp" (World.Submit op) with
+  | Ok v ->
+      v
+  | Error _ ->
+      fail "the world gave an error"
+
+(* The fd of the client of [accepted]. The simulator gives each new fd the next
+   number, and the socket of the connect comes just before the accepted socket.
+   The local address of the fd makes sure of this. *)
+let client_fd (accepted : Net.t) ~peer =
+  let fd = accepted.Weft.Private.Sched.os - 1 in
+  if submit (Weft.Private.Op.Local_addr fd) <> peer then
+    fail "the fd before the accepted socket is not the client" ;
+  fd
+
+let option_tests =
+  let open Sim_support in
+  group "Tcp options"
+    [ test "accept and connect set TCP_NODELAY only on a TCP socket" (fun () ->
+          run
+          @@ fun sim ->
+          Fiber.scope
+          @@ fun s ->
+          let connected name =
+            let l = Tcp.Listener.listen (Weft_sim.addr sim name) in
+            let client = call s (fun () -> Tcp.connect (Tcp.Listener.addr l)) in
+            let accepted, peer = Tcp.Listener.accept l in
+            Tcp.Listener.close l ;
+            (accepted, peer, await client)
+          in
+          let accepted, peer, client = connected "server:80" in
+          is_true ~msg:"the accepted socket" (Net.get_option accepted No_delay) ;
+          is_true ~msg:"the connected socket"
+            (submit
+               (Weft.Private.Op.Get_option
+                  (client_fd accepted ~peer, Net.No_delay) ) ) ;
+          Net.close accepted ;
+          Flow.close client ;
+          (* A Unix socket refuses the option: Tcp does not set it. *)
+          let accepted, _, client = connected "unix:/run/s" in
+          Net.close accepted ; Flow.close client ) ]
+
 let () =
   exit
     (Windtrap.run "tcp"
-       [tcp_tests; cancel_tests; other_fiber_tests; timeout_tests; linger_tests] )
+       [ tcp_tests
+       ; cancel_tests
+       ; other_fiber_tests
+       ; timeout_tests
+       ; linger_tests
+       ; option_tests ] )
