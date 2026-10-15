@@ -429,19 +429,51 @@ let read_all ?(size = 4096) flow =
   loop ()
 
 (* [readable_before_20ms flow] is [true] if [readable flow] is ready before 20
-   ms of virtual time. It also gives the time that the wait took. *)
+   ms of virtual time. *)
 let readable_before_20ms flow =
   Weft.(
-    let t0 = Time.now Mono in
-    let ready =
-      sync
-        (choose
-           [ wrap (Flow.readable flow) (fun () -> true)
-           ; wrap (Time.after Mono (Span.ms 20)) (fun () -> false) ] )
-    in
-    (ready, Time.diff Mono (Time.now Mono) t0) )
+    sync
+      (choose
+         [ wrap (Flow.readable flow) (fun () -> true)
+         ; wrap (Time.after Mono (Span.ms 20)) (fun () -> false) ] ) )
 
-let span = Testable.make ~pp:Weft.Span.pp ~equal:Weft.Span.equal
+(* A flow for the tests of [Flow]. Each function that the test does not give
+   does nothing: a read gives 0 (the end of the stream), and [readable] is ready
+   at once. *)
+let fake_flow ?(read = fun _ _ _ -> 0) ?(read_now = fun _ _ _ -> Some 0)
+    ?(write = fun _ _ _ -> ()) ?(readable = Weft.always ())
+    ?(shutdown_send = ignore) ?(close = ignore) ?reset ?set_read_timeout
+    ?set_write_timeout () =
+  Flow.make ~read ~read_now ~write ~readable ~shutdown_send ~close ?reset
+    ~set_read_deadline:ignore ~set_write_deadline:ignore ?set_read_timeout
+    ?set_write_timeout ()
+
+(* [timeout_text name d] is the log line of a set of the timeout [name] to
+   [d]. *)
+let timeout_text name = function
+  | None ->
+      name ^ " none"
+  | Some d ->
+      Format.asprintf "%s %a" name Weft.Span.pp d
+
+(* A fake flow that logs its timeouts, its shutdown and its reads in [log]. If
+   [read_error] has a value, a read raises it. If not, a read gives at most 2
+   bytes of [input] and removes them from [input]. *)
+let logged_flow ?(input = ref "") ?read_error log =
+  let note s = log := s :: !log in
+  fake_flow
+    ~read:(fun buf off len ->
+      Option.iter raise read_error ;
+      let n = Int.min (Int.min len 2) (String.length !input) in
+      Bytes.blit_string !input 0 buf off n ;
+      input := String.sub !input n (String.length !input - n) ;
+      note (Printf.sprintf "read %d" n) ;
+      n )
+    ~read_now:(fun _ _ _ -> None)
+    ~shutdown_send:(fun () -> note "shutdown")
+    ~set_read_timeout:(fun d -> note (timeout_text "rt" d))
+    ~set_write_timeout:(fun d -> note (timeout_text "wt" d))
+    ()
 
 let flow_tests =
   group "Flow"
@@ -479,12 +511,10 @@ let flow_tests =
             [Some 2; Some 1; Some 0]
             (List.init 3 (fun _ -> Flow.read_now f buf 0 4)) ;
           let nothing =
-            Flow.make
+            fake_flow
               ~read:(fun _ _ _ -> failwith "blocking read")
               ~read_now:(fun _ _ _ -> None)
-              ~write:(fun _ _ _ -> ())
-              ~readable:Weft.never ~shutdown_send:ignore ~close:ignore
-              ~set_read_deadline:ignore ~set_write_deadline:ignore ()
+              ~readable:Weft.never ()
           in
           let p = Flow.prepend "x" nothing in
           equal
@@ -502,13 +532,7 @@ let flow_tests =
         (fun () ->
           let log = ref [] in
           let flow ?reset () =
-            Flow.make
-              ~read:(fun _ _ _ -> 0)
-              ~read_now:(fun _ _ _ -> Some 0)
-              ~write:(fun _ _ _ -> ())
-              ~readable:(Weft.always ()) ~shutdown_send:ignore
-              ~close:(fun () -> log := "close" :: !log)
-              ?reset ~set_read_deadline:ignore ~set_write_deadline:ignore ()
+            fake_flow ~close:(fun () -> log := "close" :: !log) ?reset ()
           in
           let f = flow ~reset:(fun () -> log := "reset" :: !log) () in
           Flow.reset f ;
@@ -522,29 +546,16 @@ let flow_tests =
     ; test "linger sends the end of the stream, then discards at most max bytes"
         (fun () ->
           let log = ref [] and input = ref "abcdef" in
-          let flow ?read_error () =
-            Flow.make
-              ~read:(fun buf off len ->
-                Option.iter raise read_error ;
-                let n = Int.min (Int.min len 2) (String.length !input) in
-                Bytes.blit_string !input 0 buf off n ;
-                input := String.sub !input n (String.length !input - n) ;
-                log := Printf.sprintf "read %d" n :: !log ;
-                n )
-              ~read_now:(fun _ _ _ -> None)
-              ~write:(fun _ _ _ -> ())
-              ~readable:(Weft.always ())
-              ~shutdown_send:(fun () -> log := "shutdown" :: !log)
-              ~close:ignore ~set_read_deadline:ignore ~set_write_deadline:ignore
-              ()
-          in
+          let flow ?read_error () = logged_flow ~input ?read_error log in
           Flow.linger (flow ()) ~max:3 ;
-          equal (list string) ["shutdown"; "read 2"; "read 1"] (List.rev !log) ;
+          equal (list string)
+            ["rt none"; "shutdown"; "read 2"; "read 1"]
+            (List.rev !log) ;
           equal string "def" !input ;
           log := [] ;
           Flow.linger (flow ()) ~max:100 ;
           equal (list string) ~msg:"until the end of the stream"
-            ["shutdown"; "read 2"; "read 1"; "read 0"]
+            ["rt none"; "shutdown"; "read 2"; "read 1"; "read 0"]
             (List.rev !log) ;
           List.iter
             (fun e -> Flow.linger (flow ~read_error:e ()) ~max:100)
@@ -557,18 +568,11 @@ let flow_tests =
           Flow.close f ;
           log := [] ;
           Flow.linger f ~max:100 ;
-          equal (list string) ~msg:"a closed flow" [] !log )
+          equal (list string) ~msg:"a closed flow: no shutdown and no read"
+            ["rt none"] !log )
     ; test "close is idempotent and later use raises Closed" (fun () ->
           let closes = ref 0 in
-          let flow =
-            Flow.make
-              ~read:(fun _ _ _ -> 0)
-              ~read_now:(fun _ _ _ -> Some 0)
-              ~write:(fun _ _ _ -> ())
-              ~readable:(Weft.always ()) ~shutdown_send:ignore
-              ~close:(fun () -> incr closes)
-              ~set_read_deadline:ignore ~set_write_deadline:ignore ()
-          in
+          let flow = fake_flow ~close:(fun () -> incr closes) () in
           Flow.close flow ;
           Flow.close flow ;
           equal int 1 !closes ;
@@ -640,14 +644,10 @@ let flow_tests =
     ; test "prepend passes shutdown and close to the flow" (fun () ->
           let log = ref [] in
           let flow =
-            Flow.make
-              ~read:(fun _ _ _ -> 0)
-              ~read_now:(fun _ _ _ -> Some 0)
-              ~write:(fun _ _ _ -> ())
-              ~readable:(Weft.always ())
+            fake_flow
               ~shutdown_send:(fun () -> log := "shutdown" :: !log)
               ~close:(fun () -> log := "close" :: !log)
-              ~set_read_deadline:ignore ~set_write_deadline:ignore ()
+              ()
           in
           let p = Flow.prepend "x" flow in
           Flow.shutdown_send p ;
@@ -660,26 +660,19 @@ let flow_tests =
           Flow.shutdown_send f ;
           equal int 0 (Flow.read f (Bytes.create 1) 0 1) )
     ; test "prepend is readable while its bytes remain" (fun () ->
-          let never =
-            Flow.make
-              ~read:(fun _ _ _ -> 0)
-              ~read_now:(fun _ _ _ -> Some 0)
-              ~write:(fun _ _ _ -> ())
-              ~readable:Weft.never ~shutdown_send:ignore ~close:ignore
-              ~set_read_deadline:ignore ~set_write_deadline:ignore ()
-          in
-          let flow = Flow.prepend "a" never in
-          let before, after =
-            Sim_support.run (fun _ ->
-                let before = readable_before_20ms flow in
-                equal int 1 (Flow.read flow (Bytes.create 4) 0 4) ;
-                (before, readable_before_20ms flow) )
-          in
-          equal (pair bool span) ~msg:"ready at once before the prefix is read"
-            (true, Weft.Span.zero) before ;
-          equal (pair bool span) ~msg:"waits for the inner flow after"
-            (false, Weft.Span.ms 20)
-            after )
+          let flow = Flow.prepend "a" (fake_flow ~readable:Weft.never ()) in
+          Sim_support.manual
+          @@ fun sim ->
+          Weft.Fiber.scope
+          @@ fun s ->
+          let c = Sim_support.call s (fun () -> readable_before_20ms flow) in
+          is_true ~msg:"ready at once before the prefix is read"
+            (Sim_support.ended sim c && Sim_support.await c) ;
+          equal int 1 (Flow.read flow (Bytes.create 4) 0 4) ;
+          let t0 = Weft.(Time.now Mono) in
+          let c = Sim_support.call s (fun () -> readable_before_20ms flow) in
+          equal bool ~msg:"waits for the inner flow after" false
+            (Sim_support.ends_at sim ~t0 (Weft.Span.ms 20) c) )
     ; prop "reads return the input however it is split"
         Gen.(
           pair
