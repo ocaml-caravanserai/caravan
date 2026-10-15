@@ -103,20 +103,17 @@ let flow s =
     ~set_read_timeout:(Atomic.set read_timeout)
     ~set_write_timeout:(Atomic.set write_timeout) ()
 
-(* weft sets no TCP_NODELAY. A Unix socket refuses the option. A failure is not
-   important: the next read of a broken connection gives the error. *)
-let set_no_delay addr s =
-  match (addr : Net.addr) with
-  | Tcp _ -> (
-    try Net.set_option s No_delay true with Net.Error _ -> () )
-  | Unix _ ->
-      ()
+(* weft sets no TCP_NODELAY. A Unix socket refuses the option, and the catch
+   ignores that error. The catch also prevents a leak of the socket of [accept]
+   and [connect] on an error. A failure on a TCP socket is not important: the
+   next read of a broken connection gives the error. *)
+let set_no_delay s = try Net.set_option s No_delay true with Net.Error _ -> ()
 
 (* [Net.connect] closes the socket on an error and on a cancel. No sync occurs
    after it. *)
 let connect addr =
   let s = Net.connect addr in
-  set_no_delay addr s ; flow s
+  set_no_delay s ; flow s
 
 module Listener = struct
   type t = {sock: Net.t; addr: Net.addr}
@@ -132,7 +129,7 @@ module Listener = struct
 
   let accept l =
     let s, peer = Net.accept l.sock in
-    set_no_delay l.addr s ; (s, peer)
+    set_no_delay s ; (s, peer)
 
   let close l = Net.close l.sock
 end
