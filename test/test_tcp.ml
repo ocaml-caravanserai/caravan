@@ -513,7 +513,59 @@ let timeout_tests =
           read_ends_at ~deadline:(Span.s 10) ~timeout:(Span.s 3)
             ~ends:(Span.s 3) ) ]
 
+let linger_tests =
+  let open Sim_support in
+  group "Tcp linger"
+    [ (* A close with unread input sends a reset to the peer. The linger reads
+         that input until the end of the stream of the peer. In the simulator, a
+         reset after the shutdown of the linger gives the peer the end of the
+         stream. Thus the test also makes sure that the linger waits for the end
+         of the stream. *)
+      test "linger, then close, gives the peer the end of the stream" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client ->
+          Flow.write_string client "req" ;
+          let t0 = Time.now Mono in
+          Flow.set_read_deadline server (Some (t0 +: Span.s 2)) ;
+          Fiber.scope (fun s ->
+              let linger = call s (fun () -> Flow.linger server ~max:100) in
+              is_false ~msg:"the linger waits for the end of the stream"
+                (ended sim linger) ;
+              Flow.shutdown_send client ;
+              (* No advance: the time is t0. *)
+              is_true ~msg:"the linger ends before the deadline"
+                (ended sim linger) ;
+              await linger ) ;
+          Flow.close server ;
+          equal int ~msg:"the end of the stream" 0 (read_one client) )
+    ; test "linger ends at the read deadline" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          let t0 = Time.now Mono in
+          Flow.set_read_deadline server (Some (t0 +: Span.s 2)) ;
+          Fiber.scope
+          @@ fun s ->
+          (* The client sends nothing and does not close. *)
+          let linger = call s (fun () -> Flow.linger server ~max:100) in
+          ends_at sim ~t0 (Span.s 2) linger )
+    ; test "linger ignores the read timeout of the flow" (fun () ->
+          manual
+          @@ fun sim ->
+          with_flows sim
+          @@ fun ~server ~client:_ ->
+          let t0 = Time.now Mono in
+          Flow.set_read_timeout server (Some (Span.s 1)) ;
+          Flow.set_read_deadline server (Some (t0 +: Span.s 5)) ;
+          Fiber.scope
+          @@ fun s ->
+          let linger = call s (fun () -> Flow.linger server ~max:100) in
+          ends_at sim ~t0 (Span.s 5) linger ) ]
+
 let () =
   exit
     (Windtrap.run "tcp"
-       [tcp_tests; cancel_tests; other_fiber_tests; timeout_tests] )
+       [tcp_tests; cancel_tests; other_fiber_tests; timeout_tests; linger_tests] )
