@@ -574,6 +574,24 @@ let flow_tests =
           equal int 1 !closes ;
           raises Flow.Closed (fun () -> Flow.read flow (Bytes.create 1) 0 1) ;
           raises Flow.Closed (fun () -> Flow.write_string flow "x") )
+    ; test "write rejects an invalid range before the write of the flow"
+        (fun () ->
+          let writes = ref 0 in
+          let flow =
+            Flow.make
+              ~read:(fun _ _ _ -> 0)
+              ~read_now:(fun _ _ _ -> Some 0)
+              ~write:(fun _ _ _ -> incr writes)
+              ~readable:(Weft.always ()) ~shutdown_send:ignore ~close:ignore
+              ~set_read_deadline:ignore ~set_write_deadline:ignore ()
+          in
+          let buf = Bytes.create 4 in
+          List.iter
+            (fun (off, len) ->
+              raises_match is_invalid_arg (fun () ->
+                  Flow.write flow buf off len ) )
+            [(-1, 2); (0, 5); (3, 2); (2, -1)] ;
+          equal int ~msg:"no write of the flow" 0 !writes )
     ; test "make delegates to its functions" (fun () ->
           let log = ref [] in
           let note s = log := s :: !log in
