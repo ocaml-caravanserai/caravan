@@ -410,6 +410,188 @@ let early_stop_tests =
               raises (Fiber.Cancelled Exit) (fun () -> Server.wait server) ) )
     ]
 
+(* A listener for one connection that comes at the time of a stop. The first
+   [accept] waits until the test calls [go]. Then it runs [act], for example a
+   shutdown, and gives [socket]: as accept(2) that returns a connection at the
+   time of the stop. A later [accept] waits until [close], then raises EBADF. *)
+module Fake_late_listener = struct
+  type t =
+    { socket: Net.t
+    ; act: unit -> unit
+    ; first: bool Atomic.t
+    ; go: unit Ivar.t
+    ; closed: unit Ivar.t }
+
+  let peer = Net.Tcp ("10.0.0.2", 40000)
+
+  let make ~act socket =
+    { socket
+    ; act
+    ; first= Atomic.make true
+    ; go= Ivar.create ()
+    ; closed= Ivar.create () }
+
+  let go l = Ivar.fill l.go ()
+
+  let addr _ = Net.Tcp ("10.0.0.1", 80)
+
+  let accept l =
+    let closed () = raise (Net.Error (Bad_fd, "Net.accept")) in
+    if Atomic.exchange l.first false then
+      sync
+        (choose
+           [ wrap (Ivar.read l.go) (fun () -> l.act () ; (l.socket, peer))
+           ; wrap (Ivar.read l.closed) closed ] )
+    else sync (wrap (Ivar.read l.closed) closed)
+
+  let close l = ignore (Ivar.try_fill l.closed ())
+end
+
+(* [counted_engine ()] is Fake_engine with a count of its calls. *)
+let counted_engine () =
+  let calls = Atomic.make 0 in
+  ((fun ctx flow h -> Atomic.incr calls ; fake ctx flow h), calls)
+
+(* [is_closed_by_server client] tells if the server closed its side of the
+   connection of [client]: [client] reads the end of the stream with no wait. *)
+let is_closed_by_server client =
+  Net.read_now client (Bytes.create 1) 0 1 = Some 0
+
+(* The connection that accept gives at the time of a stop or of a cancel (server
+   spec 3.3, rows A3 and A5, and 3.4, the grace fork), and the error of
+   Net.local_addr on an accepted socket. *)
+let late_accept_tests =
+  group "A connection that comes at the stop"
+    [ test "a connection that the acceptor gets after a shutdown is closed"
+        (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          Sim_support.with_pair sim
+          @@ fun client socket ->
+          let config, errors = collect config in
+          let engine, calls = counted_engine () in
+          let server = ref None in
+          let l =
+            Fake_late_listener.make socket ~act:(fun () ->
+                Server.shutdown (Option.get !server) )
+          in
+          Fiber.scope
+          @@ fun sw ->
+          let s =
+            Server.start_with ~config ~engine sw
+              (module Fake_late_listener)
+              l handler
+          in
+          server := Some s ;
+          Fake_late_listener.go l ;
+          Server.wait s ;
+          equal int ~msg:"engine calls" 0 (Atomic.get calls) ;
+          equal int ~msg:"open connections" 0 (Server.open_connections s) ;
+          equal int ~msg:"errors reported" 0 (List.length (Atomic.get errors)) ;
+          is_true ~msg:"the server closed the connection"
+            (is_closed_by_server client) )
+    ; test
+        "a connection that the acceptor gets after a cancel of the scope of \
+         the server is closed, and wait returns" (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          Sim_support.with_pair sim
+          @@ fun client socket ->
+          let config, errors = collect config in
+          let engine, calls = counted_engine () in
+          let started = Ivar.create () in
+          Fiber.scope
+          @@ fun s ->
+          let caller =
+            Sim_support.call ~name:"caller" s (fun () ->
+                Fiber.scope (fun sw ->
+                    let l =
+                      Fake_late_listener.make socket ~act:(fun () ->
+                          Fiber.cancel sw Exit )
+                    in
+                    Ivar.fill started
+                      ( Server.start_with ~config ~engine sw
+                          (module Fake_late_listener)
+                          l handler
+                      , l ) ) )
+          in
+          let server, l = sync (Ivar.read started) in
+          Fake_late_listener.go l ;
+          Server.wait server ;
+          Sim_support.await caller ;
+          equal int ~msg:"engine calls" 0 (Atomic.get calls) ;
+          equal int ~msg:"open connections" 0 (Server.open_connections server) ;
+          equal int ~msg:"errors reported" 0 (List.length (Atomic.get errors)) ;
+          is_true ~msg:"the server closed the connection"
+            (is_closed_by_server client) )
+    ; test
+        "a cancel of the scope of the server at the end of the acceptor: wait \
+         returns" (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          Sim_support.with_pair sim
+          @@ fun client socket ->
+          let config, errors = collect config in
+          let engine, calls = counted_engine () in
+          let started = Ivar.create () in
+          let server = ref None in
+          Fiber.scope
+          @@ fun s ->
+          let caller =
+            Sim_support.call ~name:"caller" s (fun () ->
+                Fiber.scope (fun sw ->
+                    let l =
+                      Fake_late_listener.make socket ~act:(fun () ->
+                          Fiber.cancel sw Exit ;
+                          Server.shutdown (Option.get !server) )
+                    in
+                    let t =
+                      Server.start_with ~config ~engine sw
+                        (module Fake_late_listener)
+                        l handler
+                    in
+                    server := Some t ;
+                    Ivar.fill started (t, l) ) )
+          in
+          let server, l = sync (Ivar.read started) in
+          Fake_late_listener.go l ;
+          Server.wait server ;
+          Sim_support.await caller ;
+          equal int ~msg:"engine calls" 0 (Atomic.get calls) ;
+          equal int ~msg:"errors reported" 0 (List.length (Atomic.get errors)) ;
+          is_true ~msg:"the server closed the connection"
+            (is_closed_by_server client) )
+    ; test "an error of local_addr gives the peer as the local address"
+        (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          Sim_support.with_pair sim
+          @@ fun _ socket ->
+          let config, errors = collect config in
+          let local = Ivar.create () in
+          let engine (ctx : Engine.ctx) _ _ =
+            Ivar.fill local (Conn_info.local ctx.conn)
+          in
+          (* The close makes Net.local_addr raise EBADF. *)
+          let l =
+            Fake_late_listener.make socket ~act:(fun () -> Net.close socket)
+          in
+          Fiber.scope
+          @@ fun sw ->
+          let server =
+            Server.start_with ~config ~engine sw
+              (module Fake_late_listener)
+              l handler
+          in
+          Fake_late_listener.go l ;
+          Weft_sim.settle sim ;
+          is_true ~msg:"the engine got the peer as the local address"
+            (Ivar.peek local = Some Fake_late_listener.peer) ;
+          Server.shutdown server ;
+          Server.wait server ;
+          equal int ~msg:"errors reported" 0 (List.length (Atomic.get errors)) )
+    ]
+
 (* The accepts after EMFILE. The limit of fds makes [accept] fail. *)
 let emfile_tests =
   group "Accept errors for resources"
@@ -898,6 +1080,7 @@ let () =
        ; race_tests
        ; accept_loop_tests
        ; early_stop_tests
+       ; late_accept_tests
        ; emfile_tests
        ; h1_deadline_tests
        ; stop_tests ] )
