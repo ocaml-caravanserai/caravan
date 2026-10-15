@@ -9,7 +9,8 @@
   test_h1_server
   test_conformance
   test_net
-  test_server)
+  test_server
+  test_server_stateful)
  (modules
   test_core
   test_tcp
@@ -18,6 +19,7 @@
   test_conformance
   test_net
   test_server
+  test_server_stateful
   memory_server
   wire)
  (libraries
