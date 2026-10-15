@@ -624,7 +624,8 @@ let option_tests =
           let accepted, _, client = connected "unix:/run/s" in
           Net.close accepted ; Flow.close client ) ]
 
-(* The result of a read of a Tcp flow whose socket got the error [e]. *)
+(* [read_after_fault sim e] gives the result of a read of a Tcp flow whose
+   socket got the error [e]. *)
 let read_after_fault sim e =
   Sim_support.with_pair sim
   @@ fun _client sock ->
