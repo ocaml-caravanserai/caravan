@@ -307,8 +307,7 @@ let tcp_tests =
           Flow.close server ;
           raises Flow.Closed (fun () -> await writer) ) ]
 
-(* A span, for the checks of an end time. *)
-let span = Testable.make ~pp:Span.pp ~equal:Span.equal
+let span = Server_support.span
 
 (* [timed at f] runs [f ()], then puts the time of its end in [at], also when
    [f] raises. *)
