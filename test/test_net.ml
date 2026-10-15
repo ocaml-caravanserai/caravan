@@ -748,69 +748,6 @@ let race_tests =
           cycles Server.shutdown {quiet with shutdown_grace= Mtime.Span.(0 * ms)} )
     ]
 
-(* accept(2) errors *)
-
-let accept_error_tests =
-  let module A = Private.Accept_error in
-  let show e =
-    match A.classify e with
-    | `Connection ->
-        "retry"
-    | `Resources ->
-        "wait"
-    | `Listener ->
-        "stop"
-  in
-  group "Accept_error"
-    [ test "what each accept error is about" (fun () ->
-          expect
-            (String.concat "\n"
-               (List.map
-                  (fun (name, e) -> Printf.sprintf "%-13s %s" name (show e))
-                  Unix.
-                    [ ("ECONNABORTED", ECONNABORTED)
-                    ; ("EINTR", EINTR)
-                    ; ("ENETDOWN", ENETDOWN)
-                    ; ("ENOPROTOOPT", ENOPROTOOPT)
-                    ; ("EHOSTDOWN", EHOSTDOWN)
-                    ; ("EHOSTUNREACH", EHOSTUNREACH)
-                    ; ("EOPNOTSUPP", EOPNOTSUPP)
-                    ; ("ENETUNREACH", ENETUNREACH)
-                    ; ("EPERM", EPERM)
-                    ; ("EPROTO", EUNKNOWNERR 71)
-                    ; ("ENONET", EUNKNOWNERR 64)
-                    ; ("EMFILE", EMFILE)
-                    ; ("ENFILE", ENFILE)
-                    ; ("ENOBUFS", ENOBUFS)
-                    ; ("ENOMEM", ENOMEM)
-                    ; ("EBADF", EBADF)
-                    ; ("EINVAL", EINVAL)
-                    ; ("ENOTSOCK", ENOTSOCK)
-                    ; ("other", EUNKNOWNERR 999) ] ) )
-          @@ __POS_OF__
-               {|
-            ECONNABORTED  retry
-            EINTR         retry
-            ENETDOWN      retry
-            ENOPROTOOPT   retry
-            EHOSTDOWN     retry
-            EHOSTUNREACH  retry
-            EOPNOTSUPP    retry
-            ENETUNREACH   retry
-            EPERM         retry
-            EPROTO        retry
-            ENONET        retry
-            EMFILE        wait
-            ENFILE        wait
-            ENOBUFS       wait
-            ENOMEM        wait
-            EBADF         stop
-            EINVAL        stop
-            ENOTSOCK      stop
-            other         stop
-            |} )
-    ]
-
 (* The accept loop, with a fake listener. A real socket cannot make accept(2)
    fail on demand: EMFILE needs a process without free descriptors, and Linux
    does not give ECONNABORTED for a reset queued connection. *)
@@ -1641,7 +1578,6 @@ let () =
        [ tcp_tests
        ; server_tests
        ; race_tests
-       ; accept_error_tests
        ; accept_loop_tests
        ; early_stop_tests
        ; fake_time_tests

@@ -1,7 +1,11 @@
+; The modules of the server and of Tcp do not build at C1a: they come back in
+; later checkpoints of M2.
+
 (library
  (name caravan)
  (public_name caravan)
- (libraries affect affect.unix threads.posix http-date)
+ (modules :standard \ engine h1_server server stop_signal tcp)
+ (libraries weft http-date)
  (instrumentation
   (backend ppx_windtrap.mutate))
  (instrumentation

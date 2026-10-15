@@ -1,24 +1,23 @@
 type t = [`Connection | `Resources | `Listener]
 
-(* Linux's EPROTO and ENONET, which Unix has no constructor for. *)
-let eproto = 71
-
-let enonet = 64
-
-let classify : Unix.error -> t = function
-  | ECONNABORTED
-  | EINTR
-  | ENETDOWN
-  | ENOPROTOOPT
-  | EHOSTDOWN
-  | EHOSTUNREACH
-  | EOPNOTSUPP
-  | ENETUNREACH
-  | EPERM ->
-      `Connection
-  | EUNKNOWNERR n when n = eproto || n = enonet ->
-      `Connection
-  | EMFILE | ENFILE | ENOBUFS | ENOMEM ->
+let classify : Weft.Net.error -> t = function
+  | No_resources _ ->
       `Resources
+  | Other
+      ( "EINTR"
+      | "ENETDOWN"
+      | "ENOPROTOOPT"
+      | "EHOSTUNREACH"
+      | "EOPNOTSUPP"
+      | "ENETUNREACH"
+      | "EPERM"
+      (* Not in the name table of weft: it gives the text of strerror. *)
+      | "EPROTO"
+      | "Protocol error"
+      | "ENONET"
+      | "Machine is not on the network"
+      | "EHOSTDOWN"
+      | "Host is down" ) ->
+      `Connection
   | _ ->
       `Listener

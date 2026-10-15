@@ -206,8 +206,8 @@ type t =
   ; body: Body.t
   ; src: source option
   ; continue: continue ref
-  ; completed: unit Affect.Cell.Once.t
-        (* set when the handler's reads reach the end *) }
+  ; completed: unit Weft.Ivar.t
+        (* filled when the reads of the handler reach the end *) }
 
 let make ?max_body ?expect_continue ~limits r (framing : H1_parse.framing) =
   let raw =
@@ -231,7 +231,7 @@ let make ?max_body ?expect_continue ~limits r (framing : H1_parse.framing) =
       | Some f ->
           Expected f )
   in
-  let completed = Affect.Cell.Once.make () in
+  let completed = Weft.Ivar.create () in
   (* Reads send 100 Continue first, if it is expected. A read that times out is
      the client's fault: 408. A reset connection is a client that left. Whatever
      fails, fails for good: [failed] then tells that the request is to blame. *)
@@ -250,7 +250,7 @@ let make ?max_body ?expect_continue ~limits r (framing : H1_parse.framing) =
         | Flow.Closed ->
             raise Body.Truncated
       in
-      if raw.finished () then Affect.Cell.Once.try_set completed () ;
+      if raw.finished () then ignore (Weft.Ivar.try_fill completed ()) ;
       n
     in
     fail_for_good {raw with read}
@@ -258,7 +258,7 @@ let make ?max_body ?expect_continue ~limits r (framing : H1_parse.framing) =
   let src = Option.map wrap raw in
   (* No body, or [Content-Length: 0]: nothing to read. *)
   if Option.fold ~none:true ~some:(fun src -> src.finished ()) src then
-    Affect.Cell.Once.try_set completed () ;
+    ignore (Weft.Ivar.try_fill completed ()) ;
   { r
   ; body= Option.fold ~none:Body.empty ~some:to_body src
   ; src
@@ -267,7 +267,7 @@ let make ?max_body ?expect_continue ~limits r (framing : H1_parse.framing) =
 
 let body t = t.body
 
-let completed t = Affect.Cell.Once.get' t.completed
+let completed t = Weft.Ivar.read t.completed
 
 let is_complete t =
   match t.src with None -> true | Some src -> src.finished ()
