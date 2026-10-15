@@ -444,7 +444,69 @@ let stop_tests =
           is_true ~msg:"no cancel" (Ivar.peek cancelled = None) ;
           Ivar.fill release () ;
           equal string {|200 "done" close|} (read_response r) ;
-          Flow.close flow ) ]
+          Flow.close flow )
+    ; test "the scope of the caller waits for the requests after a shutdown"
+        (fun () ->
+          let handler _ =
+            Time.sleep Mono (Span.s 1) ;
+            Response.string "done"
+          in
+          Sim_support.manual
+          @@ fun sim ->
+          let t0 = Time.now Mono in
+          let client = Ivar.create () in
+          Fiber.scope
+          @@ fun s ->
+          let caller =
+            Sim_support.call ~name:"caller" s (fun () ->
+                Fiber.scope (fun sw ->
+                    let server = Server.start ~config ~engine:fake sw handler in
+                    let flow, r = connect server in
+                    Ivar.fill client (flow, r) ;
+                    Flow.write_string flow (get "/") ;
+                    (* The handler runs. The body returns with no wait. *)
+                    Weft_sim.settle sim ;
+                    Server.shutdown server ) )
+          in
+          (* The client is not a fiber of the scope of the server. *)
+          let flow, r = sync (Ivar.read client) in
+          let response = Sim_support.call s (fun () -> read_response r) in
+          Sim_support.ends_at sim ~t0 (Span.s 1) caller ;
+          equal string {|200 "done" close|} (Sim_support.await response) ;
+          Flow.close flow )
+    ; test "race: an abort while handlers return reports no error" (fun () ->
+          (* The handlers return at t0 + 1 s, and the abort comes at the same
+             time. *)
+          let handler _ =
+            Time.sleep Mono (Span.s 1) ;
+            Response.string "done"
+          in
+          Sim_support.race
+          @@ fun _ ->
+          let errors = Atomic.make 0 in
+          let config =
+            {config with on_error= (fun _ _ -> Atomic.incr errors)}
+          in
+          Fiber.scope
+          @@ fun sw ->
+          let server = Server.start ~config ~engine:h1 sw handler in
+          Fiber.scope (fun s ->
+              let clients =
+                List.init 20 (fun _ ->
+                    Sim_support.call ~name:"client" s (fun () ->
+                        let flow, r = connect server in
+                        Fun.protect ~finally:(fun () -> Flow.close flow)
+                        @@ fun () ->
+                        Flow.write_string flow (get "/") ;
+                        (* The abort can come before the response. *)
+                        try ignore (read_response r)
+                        with Flow.Closed | Buf_reader.Eof -> () ) )
+              in
+              Time.sleep Mono (Span.s 1) ;
+              Server.abort server ;
+              Server.wait server ;
+              List.iter Sim_support.await clients ) ;
+          equal int ~msg:"errors reported" 0 (Atomic.get errors) ) ]
 
 (* The signal stop of the server (server spec 5.4) on the simulator. The world
    watches SIGINT and SIGTERM. The runs are in manual mode, with no guard: a
