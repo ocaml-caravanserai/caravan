@@ -1,7 +1,9 @@
-(* The HTTP/1.1 engine over in-memory flows: whole connections, golden bytes. *)
+(* The HTTP/1.1 engine over in-memory flows in the simulator of weft: whole
+   connections, golden bytes. Each test runs 1 seed on 1 domain, except a test
+   whose name starts with "race:". *)
 
 open Windtrap
-open Affect
+open Weft
 open Caravan
 
 let show_crlf s =
@@ -17,9 +19,18 @@ let show_crlf s =
   in
   loop 0 ; Buffer.contents b
 
-let loopback port = Unix.ADDR_INET (Unix.inet_addr_loopback, port)
+(* [conn ~stopping ()] is the connection of each test. [stopping] is
+   [Weft.never] by default. *)
+let conn ?stopping () =
+  Conn_info.make ~id:7
+    ~peer:(Net.Tcp ("127.0.0.1", 50000))
+    ~local:(Net.Tcp ("127.0.0.1", 8080))
+    ?stopping ()
 
-let conn = Conn_info.make ~id:7 ~peer:(loopback 50000) ~local:(loopback 8080) ()
+(* [ctx ~stopping ~is_stopping config] is the context of an engine. By default
+   the server does not stop. *)
+let ctx ?stopping ?(is_stopping = fun () -> false) config =
+  {Engine.config; conn= conn ?stopping (); is_stopping}
 
 (* After an upgrade: what the client sends, until it ends. *)
 let echo_upgraded flow =
@@ -40,30 +51,34 @@ let upgrade_echo = Headers.of_list [("Upgrade", "echo")]
 (* How the last slow handler ended: finished or cancelled. *)
 let slow_outcome = ref ""
 
-(* Answers "late" after [span] of real time, having read the request body or
-   not. *)
+(* Filled when a slow handler starts to wait. *)
+let holding = ref (Ivar.create ())
+
+(* Answers "late" after [span] of virtual time. Before the wait, it reads the
+   request body if [read] is [true]. *)
 let slowly ~read ~span req =
   match
     if read then ignore (Body.to_string (Request.body req)) ;
-    Affect_unix.Mtime.wait_for span
+    ignore (Ivar.try_fill !holding ()) ;
+    Time.sleep Mono span
   with
   | () ->
       slow_outcome := "[handler finished]" ;
       Response.string "late"
-  | exception Fun.Async.Cancelled ->
+  | exception (Fiber.Cancelled _ as e) ->
       slow_outcome := "[handler cancelled]" ;
-      raise Fun.Async.Cancelled
+      raise e
 
 (* /slow waits 50 ms: a test that needs the handler to finish uses it. *)
-let slow = Affect_unix.Mtime.Span.(50 * ms)
+let slow = Span.ms 50
 
-(* /hold waits 2 s: a test that needs a cancel uses it. The cancel comes at
-   once, and a missing cancel gives "[handler finished]" after 2 s, not a
-   hang. *)
-let hold = Affect_unix.Mtime.Span.(2 * s)
+(* /hold waits 1 s: a test that needs a cancel uses it. The cancel comes at
+   once. A cancel that does not come gives "[handler finished]" after 1 s,
+   before the guard of 2 s. *)
+let hold = Span.s 1
 
-(* Set by /endless after it flushed its first bytes. *)
-let flushed = ref (Cell.Once.make ())
+(* Filled by /endless after it flushed its first bytes. *)
+let flushed = ref (Ivar.create ())
 
 (* The writer that /keep-writer keeps after its producer returns. *)
 let kept_writer = ref None
@@ -130,8 +145,8 @@ let handler req =
         Response.stream (fun w ->
             Body.Writer.write_string w "first" ;
             Body.Writer.flush w ;
-            ignore (Cell.Once.try_set !flushed ()) ;
-            Affect_unix.Mtime.wait_for Affect_unix.Mtime.Span.(10 * s) )
+            ignore (Ivar.try_fill !flushed ()) ;
+            Time.sleep Mono (Span.s 10) )
     | "/partial" ->
         Response.stream (fun w ->
             Body.Writer.write_string w "partial" ;
@@ -145,7 +160,7 @@ let handler req =
         slowly ~read:true ~span:hold req
     | "/hold-cleanup-fails" -> (
       try slowly ~read:false ~span:hold req
-      with Fun.Async.Cancelled -> failwith "cleanup failed" )
+      with Fiber.Cancelled _ -> failwith "cleanup failed" )
     | "/ws" ->
         Response.upgrade ~headers:upgrade_echo echo_upgraded
     | "/ws-bare" ->
@@ -189,6 +204,19 @@ let handler req =
             Body.Writer.write_string w "b" )
     | "/fail" ->
         failwith "boom"
+    | "/cancelled-child" ->
+        (* The handler cancels a child and awaits it. *)
+        Fiber.scope (fun s ->
+            let child =
+              Fiber.fork_promise s (fun () ->
+                  Time.sleep Mono (Span.s 10) ;
+                  Response.string "child" )
+            in
+            Promise.cancel child ; Promise.await child )
+    | "/ended-scope" ->
+        (* The handler forks into a scope that ended. *)
+        let ended = Fiber.scope Fun.id in
+        Fiber.fork ended ignore ; Response.string "forked"
     | "/short" ->
         Response.stream ~length:5 (fun w -> Body.Writer.write_string w "abc")
     | "/close" ->
@@ -211,36 +239,38 @@ let handler req =
     | _ ->
         Response.string "hello"
 
-(* Serves [input] on one connection. The bytes written, with [[FIN]] where the
-   server half-closed and [[unread n]] if it left input unread, and the errors
-   reported. At the end of [input] the client closes; with [~stall:true] it goes
-   quiet instead (the flow is no longer readable and reads time out), and with
-   [~reset:true] it resets the connection. With [~unwritable:true] every write
-   fails as on a reset connection. With [~false_wakes:n] the flow is first
-   readable [n] times with nothing to read yet, and a read that would block then
-   fails. The flow is on the time line [time] (default: the real one).
+(* [engine s ctx flow] runs the engine on [flow] in a call of the scope [s]. *)
+let engine s ctx flow =
+  Sim_support.call ~name:"engine" s (fun () ->
+      Private.H1_server.serve ctx flow handler )
 
-   With [~drive] or [~cancel_on], the engine runs in a call. [drive] gets the
-   call, for example to advance a fake time. Then, when [cancel_on] is enabled,
-   the call is cancelled, as by a server shutdown. At the end, also on a
-   failure, [serve] cancels the call, so that a failure does not hang. *)
-let serve ?(config = {Config.default with date_header= false}) ?chunk ?time
-    ?drive ?cancel_on ?(stall = false) ?(reset = false) ?(unwritable = false)
-    ?(watch = false) ?(false_wakes = 0) input =
-  let errors = ref [] in
-  (* The input's end looks like a client leaving: only watched for if asked. *)
-  let config =
-    { config with
-      on_error= (fun e _ -> errors := Printexc.to_string e :: !errors)
-    ; cancel_on_disconnect= watch }
-  in
-  slow_outcome := "" ;
+(* [span_sum a b] is the span [a] and then [b]. *)
+let span_sum a b = Span.of_ns (Int64.add (Span.to_ns a) (Span.to_ns b))
+
+(* An in-memory connection: the flow of the engine, and [output ()], the bytes
+   that the engine wrote. The bytes have [[FIN]] where the engine half-closed,
+   [[RST]] where it reset, and [[unread n]] if it left input unread. *)
+type memory = {flow: Flow.t; output: unit -> string}
+
+(* [memory input] is a connection whose client sends [input]. At the end of
+   [input] the client closes. With [~stall:true] it stops: the flow is not
+   readable any more, and reads raise [Flow.Timeout]. With [~reset:true] it
+   resets the connection. With [~unwritable:true] each write raises as on a
+   reset connection. With [~false_wakes:n] the flow is first readable [n] times
+   with nothing to read, and a read that waits then fails. With [~ready:iv] the
+   flow is readable and has input only after a fill of [iv]. *)
+let memory ?chunk ?(stall = false) ?(reset = false) ?(unwritable = false)
+    ?(false_wakes = 0) ?ready input =
   let out = Buffer.create 256 and consumed = ref 0 in
   let inner = Flow.of_string ?chunk input out in
   let stalled () = stall && !consumed = String.length input in
+  let before_input () =
+    match ready with Some iv -> Option.is_none (Ivar.peek iv) | None -> false
+  in
   let false_wakes = ref false_wakes in
   let read buf off len =
     if !false_wakes > 0 then failwith "blocking read after a false wakeup" ;
+    if before_input () then failwith "blocking read before the input" ;
     if stalled () then raise Flow.Timeout ;
     if reset && !consumed = String.length input then raise Flow.Closed ;
     let n = Flow.read inner buf off len in
@@ -248,54 +278,87 @@ let serve ?(config = {Config.default with date_header= false}) ?chunk ?time
     n
   in
   let read_now buf off len =
-    if !false_wakes > 0 then (decr false_wakes ; None)
+    if before_input () then None
+    else if !false_wakes > 0 then (decr false_wakes ; None)
     else if stalled () then None
     else Some (read buf off len)
   in
   let readable =
-    Action.guard (fun () ->
-        if !false_wakes = 0 && stalled () then Action.never
-        else Action.always () )
+    match ready with
+    | Some iv ->
+        Ivar.read iv
+    | None ->
+        guard (fun () ->
+            if !false_wakes = 0 && stalled () then never else always () )
   in
   let flow =
     let write buf off len =
       if unwritable then raise Flow.Closed else Flow.write inner buf off len
     in
-    Flow.make
-      ~time:(Option.value time ~default:(Flow.time inner))
-      ~read ~read_now ~write ~readable
+    Flow.make ~read ~read_now ~write ~readable
       ~shutdown_send:(fun () -> Buffer.add_string out "[FIN]")
       ~close:ignore
       ~reset:(fun () -> Buffer.add_string out "[RST]")
       ~set_read_deadline:ignore ~set_write_deadline:ignore ()
   in
-  stopping := false ;
-  Affect_unix.Unix.main ~domain_count:1 (fun () ->
-      let ctx =
-        { Engine.config
-        ; conn
-        ; stopping= Action.never
-        ; is_stopping= (fun () -> !stopping) }
-      in
-      let serve () = Private.H1_server.serve ctx flow handler in
-      if drive = None && cancel_on = None then serve ()
-      else
-        let c = Fun.Async.call serve in
-        Stdlib.Fun.protect
-          ~finally:(fun () -> Fun.Async.cancel c)
-          (fun () ->
-            Option.iter (fun drive -> drive c) drive ;
-            Option.iter Action.invoke cancel_on ) ;
-        try Fun.Async.get c with Fun.Async.Cancelled -> () ) ;
-  let unread = String.length input - !consumed in
-  if unread > 0 then Printf.bprintf out "[unread %d]" unread ;
-  (Buffer.contents out, List.rev !errors)
+  let output () =
+    let unread = String.length input - !consumed in
+    Buffer.contents out
+    ^ if unread > 0 then Printf.sprintf "[unread %d]" unread else ""
+  in
+  {flow; output}
 
-let show ?config ?chunk ?time ?drive ?cancel_on ?stall ?reset ?unwritable ?watch
+(* [config_for config errors ~watch] is [config] with an [on_error] that adds
+   each error to [errors]. *)
+let config_for config errors ~watch =
+  { config with
+    Config.on_error= (fun e _ -> errors := Printexc.to_string e :: !errors)
+  ; cancel_on_disconnect= watch }
+
+(* Serves [input] on one connection of {!memory}. The result is the bytes that
+   the engine wrote, and the errors that it reported.
+
+   The engine runs in [Sim_support.run], thus in auto mode. With
+   [~ends_after:d], it runs in manual mode, and it must end at [d] after the
+   start ([Sim_support.ends_at]). With [~cancel_on:ready], the test cancels the
+   engine when the event [ready ()] is ready, as a stop of the server does. *)
+let serve ?(config = {Config.default with date_header= false}) ?chunk
+    ?ends_after ?cancel_on ?stall ?reset ?unwritable ?(watch = false)
+    ?false_wakes input =
+  let errors = ref [] in
+  (* The end of the input looks like a client that leaves: the engine watches
+     for it only if the test asks. *)
+  let config = config_for config errors ~watch in
+  slow_outcome := "" ;
+  let m = memory ?chunk ?stall ?reset ?unwritable ?false_wakes input in
+  stopping := false ;
+  let ctx = ctx ~is_stopping:(fun () -> !stopping) config in
+  ( match (ends_after, cancel_on) with
+  | Some d, _ ->
+      Sim_support.manual (fun sim ->
+          let t0 = Time.now Mono in
+          Fiber.scope (fun s ->
+              Sim_support.ends_at sim ~t0 d (engine s ctx m.flow) ) )
+  | None, None ->
+      Sim_support.run (fun _ -> Private.H1_server.serve ctx m.flow handler)
+  | None, Some ready ->
+      Sim_support.run (fun _ ->
+          Fiber.scope (fun s ->
+              let c = engine s ctx m.flow in
+              sync (ready ()) ;
+              Sim_support.cancel c ;
+              match Sim_support.await c with
+              | () ->
+                  ()
+              | exception Promise.Cancelled ->
+                  () ) ) ) ;
+  (m.output (), List.rev !errors)
+
+let show ?config ?chunk ?ends_after ?cancel_on ?stall ?reset ?unwritable ?watch
     ?false_wakes input =
   let out, errors =
-    serve ?config ?chunk ?time ?drive ?cancel_on ?stall ?reset ?unwritable
-      ?watch ?false_wakes input
+    serve ?config ?chunk ?ends_after ?cancel_on ?stall ?reset ?unwritable ?watch
+      ?false_wakes input
   in
   show_crlf out
   ^ String.concat "" (List.map (fun e -> "\n! " ^ e) errors)
@@ -312,22 +375,19 @@ let post ?(headers = []) path body =
     (String.concat "" (List.map (fun (n, v) -> n ^ ": " ^ v ^ "\r\n") headers))
     body
 
-(* The engine on a fake time line *)
+(* The spans of the timeout tests. The tests advance only to these deadlines. *)
+let header_h = Span.s 3
 
-module Fake = Fake_time
+let idle_i = Span.s 5
 
-let ( +: ) = Fake.( +: )
-
-let header_h = Server_support.header_h
-
-let idle_i = Server_support.idle_i
-
-(* The spans of [Server_support], on the fake time line [f]. *)
-let fake_config = Server_support.fake_config
-
-let get_2s = Server_support.get_2s
-
-let ends_at = Server_support.ends_at
+let timed_config =
+  { Config.default with
+    date_header= false
+  ; header_timeout= header_h
+  ; idle_timeout= idle_i
+  ; read_timeout= Span.s 13
+  ; write_timeout= Span.s 17
+  ; linger_timeout= Span.s 11 }
 
 let connection_tests =
   group "H1_server connections"
@@ -783,9 +843,10 @@ let connection_tests =
     ; test
         "a close-delimited body cut short by cancellation resets the connection"
         (fun () ->
-          flushed := Cell.Once.make () ;
+          flushed := Ivar.create () ;
           expect
-            (show ~cancel_on:(Cell.Once.get' !flushed)
+            (show
+               ~cancel_on:(fun () -> Ivar.read !flushed)
                (get ~v:"HTTP/1.0" "/endless") )
           @@ __POS_OF__
                {|
@@ -897,41 +958,32 @@ let connection_tests =
     ; test "a stopping server ends an idle connection without reading"
         (fun () ->
           let flow =
-            Flow.make ~time:Time.mono
+            Flow.make
               ~read:(fun _ _ _ -> failwith "read while stopping")
               ~read_now:(fun _ _ _ -> failwith "read while stopping")
               ~write:(fun _ _ _ -> ())
-              ~readable:Action.never ~shutdown_send:ignore ~close:ignore
+              ~readable:never ~shutdown_send:ignore ~close:ignore
               ~set_read_deadline:ignore ~set_write_deadline:ignore ()
           in
-          Affect_unix.Unix.main ~domain_count:1 (fun () ->
-              let ctx =
-                { Engine.config= Config.default
-                ; conn
-                ; stopping= Action.always ()
-                ; is_stopping= (fun () -> true) }
-              in
-              Private.H1_server.serve ctx flow handler ) )
+          let ctx =
+            ctx ~stopping:(always ())
+              ~is_stopping:(fun () -> true)
+              Config.default
+          in
+          Sim_support.run (fun _ -> Private.H1_server.serve ctx flow handler) )
     ; test "an error response to a client that left is dropped" (fun () ->
           let input =
             Flow.of_string "GET / HTTP/1.1\r\n\r\n" (Buffer.create 0)
           in
           let flow =
-            Flow.make ~time:(Flow.time input) ~read:(Flow.read input)
-              ~read_now:(Flow.read_now input)
+            Flow.make ~read:(Flow.read input) ~read_now:(Flow.read_now input)
               ~write:(fun _ _ _ -> raise Flow.Closed)
-              ~readable:(Flow.readable' input ()) ~shutdown_send:ignore
+              ~readable:(Flow.readable input) ~shutdown_send:ignore
               ~close:ignore ~set_read_deadline:ignore ~set_write_deadline:ignore
               ()
           in
-          Affect_unix.Unix.main ~domain_count:1 (fun () ->
-              let ctx =
-                { Engine.config= Config.default
-                ; conn
-                ; stopping= Action.never
-                ; is_stopping= (fun () -> false) }
-              in
-              Private.H1_server.serve ctx flow handler ) )
+          Sim_support.run (fun _ ->
+              Private.H1_server.serve (ctx Config.default) flow handler ) )
     ; test "a failing handler gets 500 and is reported" (fun () ->
           expect (show (get "/fail" ^ get "/"))
           @@ __POS_OF__
@@ -1124,21 +1176,12 @@ let timeout_tests =
             |} )
     ; test "a new connection that sends nothing is closed" (fun () ->
           (* The first wait for a request has the header timeout. *)
-          let f = Fake.make () in
-          let t0 = Fake.mono_now f and m = Fake.mark f in
-          expect
-            (show ~config:(fake_config f) ~time:(Fake.mono f) ~stall:true
-               ~drive:(ends_at f ~since:m ~t0 header_h)
-               "" )
+          expect (show ~config:timed_config ~stall:true ~ends_after:header_h "")
           @@ __POS_OF__ {||} )
     ; test "an idle connection is closed" (fun () ->
           (* The close is not a linger: no [FIN]. *)
-          let f = Fake.make () in
-          let t0 = Fake.mono_now f and m = Fake.mark f in
           expect
-            (show ~config:(fake_config f) ~time:(Fake.mono f) ~stall:true
-               ~drive:(ends_at f ~since:m ~t0 idle_i)
-               (get "/") )
+            (show ~config:timed_config ~stall:true ~ends_after:idle_i (get "/"))
           @@ __POS_OF__
                {|
             HTTP/1.1 200 OK\r\n
@@ -1160,27 +1203,24 @@ let timeout_tests =
             hello
             |} )
     ; test "a wakeup without input leaves the timeout running" (fun () ->
-          (* The flow is readable only when the test sets [wake], and then it
-             has nothing to read. A wakeup 1 s after the start must keep the
+          (* The flow is readable only when the test fills [wake], and then it
+             has nothing to read. A wake 1 s after the start must keep the
              deadline of the first wait. *)
-          let f = Fake.make () in
-          let woken = Atomic.make 0 and pending = Atomic.make false in
-          let wake = ref (Cell.Once.make ()) in
+          let woken = ref 0 and pending = ref false in
+          let wake = ref (Ivar.create ()) in
           let readable =
-            Action.guard (fun () ->
-                if Atomic.get pending then Action.always ()
-                else Cell.Once.get' !wake )
+            guard (fun () -> if !pending then always () else Ivar.read !wake)
           in
           let read_now _ _ _ =
-            if Atomic.get pending then begin
-              Atomic.incr woken ;
-              wake := Cell.Once.make () ;
-              Atomic.set pending false
+            if !pending then begin
+              incr woken ;
+              wake := Ivar.create () ;
+              pending := false
             end ;
             None
           in
           let flow =
-            Flow.make ~time:(Fake.mono f)
+            Flow.make
               ~read:(fun _ _ _ -> failwith "blocking read")
               ~read_now
               ~write:(fun _ _ _ -> ())
@@ -1189,62 +1229,46 @@ let timeout_tests =
               ~close:ignore ~set_read_deadline:ignore ~set_write_deadline:ignore
               ()
           in
-          let t0 = Fake.mono_now f and m = Fake.mark f in
-          Affect_unix.Unix.main ~domain_count:1 (fun () ->
-              let ctx =
-                { Engine.config= fake_config f
-                ; conn
-                ; stopping= Action.never
-                ; is_stopping= (fun () -> false) }
-              in
-              let c =
-                Fun.Async.call (fun () ->
-                    Private.H1_server.serve ctx flow handler )
-              in
-              Stdlib.Fun.protect ~finally:(fun () -> Fun.Async.cancel c)
-              @@ fun () ->
-              Fake.wait_mono_timer f ~since:m (t0 +: header_h) ;
-              Fake.advance f Affect_unix.Mtime.Span.s ;
-              let m2 = Fake.mark f in
-              Atomic.set pending true ;
-              ignore (Cell.Once.try_set !wake ()) ;
-              (* The engine woke, found nothing, and waits again: for the old
-                 deadline, not for a new one 1 s later. *)
-              Fake.wait_mono_timer f ~since:m2 (t0 +: header_h) ;
-              equal int ~msg:"wakeups" 1 (Atomic.get woken) ;
-              Fake.advance f Affect_unix.Mtime.Span.(header_h - s - ns) ;
-              is_false ~msg:"ended 1 ns before" (Fake.ends_within_50ms c) ;
-              Fake.advance f Affect_unix.Mtime.Span.ns ;
-              get_2s c ) )
+          Sim_support.manual
+          @@ fun sim ->
+          let t0 = Time.now Mono in
+          Fiber.scope
+          @@ fun s ->
+          let c = engine s (ctx timed_config) flow in
+          Sim_support.advance sim (Span.s 1) ;
+          pending := true ;
+          Ivar.fill !wake () ;
+          (* The engine woke, found nothing, and waits again: for the old
+             deadline, not for a new one 1 s later. *)
+          is_false ~msg:"the engine waits" (Sim_support.ended sim c) ;
+          equal int ~msg:"wakeups" 1 !woken ;
+          Sim_support.ends_at sim ~t0 header_h c )
     ; test "a wakeup without input does not hold up a stopping server"
         (fun () ->
           (* The server stops when the flow finds nothing to read. *)
-          let woken = ref false and stop = Cell.Once.make () in
+          let woken = ref false and stop = Ivar.create () in
           let flow =
-            Flow.make ~time:Time.mono
+            Flow.make
               ~read:(fun _ _ _ -> failwith "blocking read")
               ~read_now:(fun _ _ _ ->
                 woken := true ;
-                ignore (Cell.Once.try_set stop ()) ;
+                ignore (Ivar.try_fill stop ()) ;
                 None )
               ~write:(fun _ _ _ -> ())
-              ~readable:
-                (Action.guard (fun () ->
-                     if !woken then Action.never else Action.always () ) )
+              ~readable:(guard (fun () -> if !woken then never else always ()))
               ~shutdown_send:ignore ~close:ignore ~set_read_deadline:ignore
               ~set_write_deadline:ignore ()
           in
-          Affect_unix.Unix.main ~domain_count:1 (fun () ->
-              let ctx =
-                { Engine.config=
-                    { Config.default with
-                      header_timeout= Affect_unix.Mtime.Span.(60 * s) }
-                ; conn
-                ; stopping= Cell.Once.get' stop
-                ; is_stopping= (fun () -> false) }
-              in
-              Server_support.within_2s (fun () ->
-                  Private.H1_server.serve ctx flow handler ) ) ;
+          let ctx =
+            ctx ~stopping:(Ivar.read stop)
+              {Config.default with header_timeout= Span.s 60}
+          in
+          Sim_support.manual (fun sim ->
+              Fiber.scope (fun s ->
+                  let c = engine s ctx flow in
+                  is_true ~msg:"the engine ends at once"
+                    (Sim_support.ended sim c) ;
+                  Sim_support.await c ) ) ;
           is_true ~msg:"woken" !woken ) ]
 
 let upgrade_tests =
@@ -1624,28 +1648,24 @@ let upgrade_tests =
           let out = Buffer.create 256 and stop = ref false in
           let inner = Flow.of_string input out in
           let flow =
-            Flow.make ~time:(Flow.time inner) ~read:(Flow.read inner)
-              ~read_now:(Flow.read_now inner)
+            Flow.make ~read:(Flow.read inner) ~read_now:(Flow.read_now inner)
               ~write:(fun buf off len ->
                 Flow.write inner buf off len ;
                 if
                   Bytes.sub_string buf off len = "HTTP/1.1 100 Continue\r\n\r\n"
                 then stop := true )
-              ~readable:(Flow.readable' inner ()) ~shutdown_send:ignore
+              ~readable:(Flow.readable inner) ~shutdown_send:ignore
               ~close:ignore ~set_read_deadline:ignore ~set_write_deadline:ignore
               ()
           in
-          Affect_unix.Unix.main ~domain_count:1 (fun () ->
-              let ctx =
-                { Engine.config=
-                    { Config.default with
-                      date_header= false
-                    ; cancel_on_disconnect= false }
-                ; conn
-                ; stopping= Action.never
-                ; is_stopping= (fun () -> !stop) }
-              in
-              Private.H1_server.serve ctx flow handler ) ;
+          let ctx =
+            ctx
+              ~is_stopping:(fun () -> !stop)
+              { Config.default with
+                date_header= false
+              ; cancel_on_disconnect= false }
+          in
+          Sim_support.run (fun _ -> Private.H1_server.serve ctx flow handler) ;
           expect (show_crlf (Buffer.contents out))
           @@ __POS_OF__
                {|
@@ -1685,23 +1705,20 @@ let upgrade_tests =
                 n
           in
           let flow =
-            Flow.make ~time:Time.mono ~read
+            Flow.make ~read
               ~read_now:(fun b o l -> Some (read b o l))
               ~write:(fun buf off len -> Buffer.add_subbytes out buf off len)
-              ~readable:(Action.always ()) ~shutdown_send:ignore ~close:ignore
+              ~readable:(always ()) ~shutdown_send:ignore ~close:ignore
               ~set_read_deadline:ignore ~set_write_deadline:ignore ()
           in
-          Affect_unix.Unix.main ~domain_count:1 (fun () ->
-              let ctx =
-                { Engine.config=
-                    { Config.default with
-                      date_header= false
-                    ; cancel_on_disconnect= false }
-                ; conn
-                ; stopping= Action.never
-                ; is_stopping= (fun () -> !stop) }
-              in
-              Private.H1_server.serve ctx flow handler ) ;
+          let ctx =
+            ctx
+              ~is_stopping:(fun () -> !stop)
+              { Config.default with
+                date_header= false
+              ; cancel_on_disconnect= false }
+          in
+          Sim_support.run (fun _ -> Private.H1_server.serve ctx flow handler) ;
           expect (show_crlf (Buffer.contents out))
           @@ __POS_OF__
                {|
@@ -1912,9 +1929,7 @@ let disconnect_tests =
     ; test "a failing handler is still answered while the connection is watched"
         (fun () ->
           let config =
-            { Config.default with
-              date_header= false
-            ; idle_timeout= Affect_unix.Mtime.Span.(10 * ms) }
+            {Config.default with date_header= false; idle_timeout= Span.ms 10}
           in
           expect (show ~watch:true ~stall:true ~config (get "/fail"))
           @@ __POS_OF__
@@ -1931,13 +1946,10 @@ let disconnect_tests =
     ; test "a request arriving during the handler is not a disconnect"
         (fun () ->
           (* After the two responses, the connection is idle. *)
-          let f = Fake.make () in
-          let t0 = Fake.mono_now f and m = Fake.mark f in
           let first = get "/slow" in
           expect
-            (show ~watch:true ~stall:true ~config:(fake_config f)
-               ~time:(Fake.mono f) ~chunk:(String.length first)
-               ~drive:(ends_at f ~since:m ~t0 idle_i)
+            (show ~watch:true ~stall:true ~config:timed_config
+               ~chunk:(String.length first) ~ends_after:(span_sum slow idle_i)
                (first ^ get "/") )
           @@ __POS_OF__
                {|
@@ -1982,7 +1994,6 @@ let disconnect_tests =
           (* Once the request is read the client is quiet: the flow is readable
              once more with nothing to read, and a read would block, which
              fails. *)
-          let f = Fake.make () in
           let input = get "/slow" and out = Buffer.create 64 in
           let pos = ref 0 and woken = ref false in
           let quiet () = !pos = String.length input in
@@ -2000,33 +2011,22 @@ let disconnect_tests =
             else Some (read buf off len)
           in
           let flow =
-            Flow.make ~time:(Fake.mono f) ~read ~read_now
+            Flow.make ~read ~read_now
               ~write:(fun b off len -> Buffer.add_subbytes out b off len)
               ~readable:
-                (Action.guard (fun () ->
-                     if quiet () && !woken then Action.never
-                     else Action.always () ) )
+                (guard (fun () ->
+                     if quiet () && !woken then never else always () ) )
               ~shutdown_send:ignore ~close:ignore ~set_read_deadline:ignore
               ~set_write_deadline:ignore ()
           in
           slow_outcome := "" ;
-          let t0 = Fake.mono_now f and m = Fake.mark f in
-          Affect_unix.Unix.main ~domain_count:1 (fun () ->
-              let ctx =
-                { Engine.config=
-                    {(fake_config f) with cancel_on_disconnect= true}
-                ; conn
-                ; stopping= Action.never
-                ; is_stopping= (fun () -> false) }
-              in
-              let c =
-                Fun.Async.call (fun () ->
-                    Private.H1_server.serve ctx flow handler )
-              in
+          let ctx = ctx {timed_config with cancel_on_disconnect= true} in
+          Sim_support.manual (fun sim ->
+              let t0 = Time.now Mono in
               (* After the response, the connection is idle. *)
-              Stdlib.Fun.protect
-                ~finally:(fun () -> Fun.Async.cancel c)
-                (fun () -> ends_at f ~since:m ~t0 idle_i c) ) ;
+              Fiber.scope (fun s ->
+                  Sim_support.ends_at sim ~t0 (span_sum slow idle_i)
+                    (engine s ctx flow) ) ) ;
           is_true ~msg:"woken" !woken ;
           expect (show_crlf (Buffer.contents out) ^ "\n" ^ !slow_outcome)
           @@ __POS_OF__
@@ -2119,7 +2119,7 @@ let smuggling_tests =
 
 let () =
   exit
-    (run "h1_server"
+    (Windtrap.run "h1_server"
        [ connection_tests
        ; timeout_tests
        ; upgrade_tests

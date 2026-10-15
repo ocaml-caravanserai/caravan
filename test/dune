@@ -1,17 +1,33 @@
-; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoint C1b.
+; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoint C2a.
 ; The other suites and the executables come back in later checkpoints.
 
 (tests
- (names test_core test_tcp)
- (modules test_core test_tcp)
+ (names test_core test_tcp test_h1 test_h1_server test_conformance)
+ (modules
+  test_core
+  test_tcp
+  test_h1
+  test_h1_server
+  test_conformance
+  memory_server
+  wire)
  (libraries
   caravan
+  conformance_app
   server_support
   sim_support
   weft
   weft.sim
   windtrap
   http-date))
+
+; The application of the conformance tests, shared by test_conformance and
+; conformance_server (make conformance).
+
+(library
+ (name conformance_app)
+ (modules conformance_app)
+ (libraries caravan))
 
 ; The helpers of the caravan tests on the simulator. At C1b it has only the
 ; core helpers. The server helpers come at C2b.
