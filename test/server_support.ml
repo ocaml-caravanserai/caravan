@@ -22,7 +22,13 @@ let with_flows sim f =
 (* [inner] with counts, as proof that the code took data or set a deadline: the
    bytes that reads gave, and the calls of [set_write_deadline]. [write]
    replaces the write of [inner], and [on_write_deadline] gets each write
-   deadline. *)
+   deadline.
+
+   On main 43460ae, test_client and test_websocket count the write deadlines,
+   and this counter is for them. K20 moves the write limits of the client and
+   the websocket to [set_write_timeout]. Thus C3 and C4 change this counter to
+   what their tests need. [counted] forwards the two timeouts, so that the flow
+   keeps the timeouts of the code under test. *)
 type counted =
   {flow: Flow.t; read_bytes: int Atomic.t; write_deadlines: int Atomic.t}
 
