@@ -498,6 +498,29 @@ let connection_tests =
         \r\n
         GET http a.example /info?q=1 HTTP/1.1 #7 127.0.0.1:50000 -> 127.0.0.1:8080
         |} )
+    ; test "a connection with TLS gives the https scheme" (fun () ->
+          let m = memory (get "/info") in
+          let conn =
+            Conn_info.make ~id:7
+              ~peer:(Net.Tcp ("127.0.0.1", 50000))
+              ~local:(Net.Tcp ("127.0.0.1", 8443))
+              ~scheme:`Https ()
+          in
+          let ctx =
+            { Engine.config= {Config.default with date_header= false}
+            ; conn
+            ; is_stopping= (fun () -> false) }
+          in
+          Sim_support.run (fun _ -> Private.H1_server.serve ctx m.flow handler) ;
+          expect (show_crlf (m.output ()))
+          @@ __POS_OF__
+               {|
+        HTTP/1.1 200 OK\r\n
+        Content-Type: text/plain; charset=utf-8\r\n
+        Content-Length: 71\r\n
+        \r\n
+        GET https a.example /info HTTP/1.1 #7 127.0.0.1:50000 -> 127.0.0.1:8443
+        |} )
     ; test "HTTP/1.0 closes unless kept alive" (fun () ->
           expect
             ( show (get ~v:"HTTP/1.0" "/" ^ get "/")
@@ -1440,6 +1463,24 @@ let upgrade_tests =
             \r\n
             got after
             |} )
+    ; test "Expect 100-continue, CONNECT with Content-Length: 0: 200, no 100"
+        (fun () ->
+          (* The body is complete at once, so the drain reads nothing and sends
+             no 100. *)
+          expect
+            (show
+               "CONNECT x.example:443 HTTP/1.1\r\n\
+                Host: x.example:443\r\n\
+                Expect: 100-continue\r\n\
+                Content-Length: 0\r\n\
+                \r\n\
+                after" )
+          @@ __POS_OF__
+               {|
+            HTTP/1.1 200 OK\r\n
+            \r\n
+            got after
+            |} )
     ; test "Expect 100-continue and an upgrade that is refused: 500, no 100"
         (fun () ->
           expect
@@ -1908,7 +1949,50 @@ let upgrade_tests =
 
             ! Failure("ws")
             |} )
-    ]
+    ; test "an upgrade gets a flow with no deadline and no timeout" (fun () ->
+          (* The flow records if each of its four limits has a value. Each one
+             has a value at the start. The flow gives at most 8 bytes for each
+             read. Thus the engine reads the head with a deadline. When the
+             handler reads the body, the engine reads it with a timeout. *)
+          let limits_at_upgrade ~read input =
+            let m = memory ~chunk:8 input in
+            let limits = Array.make 4 true in
+            let set i v = limits.(i) <- Option.is_some v in
+            let flow =
+              Flow.make ~read:(Flow.read m.flow)
+                ~read_now:(Flow.read_now m.flow) ~write:(Flow.write m.flow)
+                ~readable:(Flow.readable m.flow)
+                ~shutdown_send:(fun () -> Flow.shutdown_send m.flow)
+                ~close:ignore ~set_read_deadline:(set 0)
+                ~set_write_deadline:(set 1) ~set_read_timeout:(set 2)
+                ~set_write_timeout:(set 3) ()
+            in
+            let seen = ref [] in
+            let handler req =
+              if read then ignore (Body.to_string (Request.body req)) ;
+              Response.upgrade ~headers:upgrade_echo (fun _ ->
+                  seen := Array.to_list limits )
+            in
+            Sim_support.run (fun _ ->
+                Private.H1_server.serve (ctx Config.default) flow handler ) ;
+            !seen
+          in
+          let none = [false; false; false; false] in
+          equal
+            (list (list bool))
+            ~msg:
+              "a value for the read deadline, the write deadline, the read \
+               timeout and the write timeout"
+            [none; none]
+            [ limits_at_upgrade ~read:false (ws "/ws")
+            ; limits_at_upgrade ~read:true
+                ( ws
+                    ~headers:
+                      [ ("Upgrade", "echo")
+                      ; ("Connection", "Upgrade")
+                      ; ("Content-Length", "20") ]
+                    "/ws"
+                ^ String.make 20 'x' ) ] ) ]
 
 let disconnect_tests =
   group "H1_server client disconnects"
@@ -2234,19 +2318,60 @@ let handler_error_tests =
             ! Failure("cleanup failed")
             [handler cancelled]
             |} )
-    ]
+    ; test "a cancel of the connection while the handler runs reports no error"
+        (fun () ->
+          holding := Ivar.create () ;
+          expect (show ~cancel_on:(fun () -> Ivar.read !holding) (get "/hold"))
+          @@ __POS_OF__ {| [handler cancelled] |} )
+    ; test "a cancel of an upgraded connection reports no error" (fun () ->
+          let started = Ivar.create () and errors = ref [] in
+          let handler _ =
+            Response.upgrade ~headers:upgrade_echo (fun _ ->
+                Ivar.fill started () ;
+                Time.sleep Mono (Span.s 10) )
+          in
+          let m =
+            memory
+              (get
+                 ~headers:[("Upgrade", "echo"); ("Connection", "Upgrade")]
+                 "/" )
+          in
+          let ctx =
+            ctx
+              (config_for
+                 {Config.default with date_header= false}
+                 errors ~watch:false )
+          in
+          Sim_support.run (fun _ ->
+              Fiber.scope (fun s ->
+                  let c =
+                    Sim_support.call ~name:"engine" s (fun () ->
+                        Private.H1_server.serve ctx m.flow handler )
+                  in
+                  sync (Ivar.read started) ;
+                  Sim_support.cancel c ;
+                  match Sim_support.await c with
+                  | () | (exception Promise.Cancelled) ->
+                      ()
+                  | exception e ->
+                      errors := Printexc.to_string e :: !errors ) ) ;
+          equal (list string) ~msg:"errors" [] !errors ) ]
 
-(* The read deadlines of each phase on a Tcp flow (plan-m2 K20 item 3). H is the
-   header timeout, R is the read timeout and I is the idle timeout. H and R are
-   less than I. *)
-let deadline_tests =
+(* The engine on a Tcp flow: the deadlines and the timeouts of each phase
+   (plan-m2 K20 item 3), and a failed body. H is the header timeout, R is the
+   read timeout, I is the idle timeout, W is the write timeout and L is the
+   linger timeout. H and R are less than I. *)
+let tcp_tests =
   let header_h = Span.s 3 and read_r = Span.s 4 in
+  let write_w = Span.s 6 and linger_l = Span.s 7 in
   let config =
     { Config.default with
       date_header= false
     ; header_timeout= header_h
     ; read_timeout= read_r
-    ; idle_timeout= Span.s 10 }
+    ; idle_timeout= Span.s 10
+    ; write_timeout= write_w
+    ; linger_timeout= linger_l }
   in
   let ignored =
     "HTTP/1.1 200 OK\r\n\
@@ -2263,30 +2388,33 @@ let deadline_tests =
      \r\n\
      Request Timeout\n"
   in
-  (* [on_tcp sim f] runs the engine on the server side of a Tcp pair, and [f s
-     client] on the client side. Then the client closes, and the engine must end
-     with no error. *)
-  let on_tcp sim f =
+  (* [on_tcp ~handler sim f] runs the engine with [handler] on the server side
+     of a Tcp pair, in a call [c]. It runs [f s client c] on the client side.
+     Then the client closes, and the engine must end with no error. *)
+  let on_tcp ?(handler = handler) sim f =
     Server_support.with_flows sim
     @@ fun ~server ~client ->
     let errors = ref [] in
     let ctx = ctx (config_for config errors ~watch:true) in
     Fiber.scope (fun s ->
-        let c = engine s ctx server in
-        f s client ; Flow.close client ; Sim_support.await c ) ;
+        let c =
+          Sim_support.call ~name:"engine" s (fun () ->
+              Private.H1_server.serve ctx server handler )
+        in
+        f s client c ; Flow.close client ; Sim_support.await c ) ;
     equal (list string) ~msg:"errors" [] !errors
   in
   let response client expected =
     equal string ~msg:"the response" expected
       (Server_support.read_exactly client (String.length expected))
   in
-  group "H1_server deadlines on Tcp"
+  group "H1_server on Tcp"
     [ test "a head that comes one byte at a time gets 408 at the header timeout"
         (fun () ->
           Sim_support.manual
           @@ fun sim ->
           on_tcp sim
-          @@ fun s client ->
+          @@ fun s client _ ->
           let t0 = Time.now Mono in
           let head = get "/" in
           let writer =
@@ -2308,7 +2436,7 @@ let deadline_tests =
           Sim_support.manual
           @@ fun sim ->
           on_tcp sim
-          @@ fun _ client ->
+          @@ fun _ client _ ->
           (* Each head comes in two parts, 1 s apart. *)
           let request () =
             Flow.write_string client "GET / HTTP/1.1\r\n" ;
@@ -2325,7 +2453,7 @@ let deadline_tests =
           Sim_support.manual
           @@ fun sim ->
           on_tcp sim
-          @@ fun _ client ->
+          @@ fun _ client _ ->
           (* The handler does not read the body. The second half of the body
              comes 1 s after the response, in the drain. *)
           let request () =
@@ -2344,7 +2472,140 @@ let deadline_tests =
           Sim_support.advance sim (Span.s 5) ;
           request () ;
           Flow.write_string client (get "/") ;
-          response client hello ) ]
+          response client hello )
+    ; test "a response that the client does not read ends at the write timeout"
+        (fun () ->
+          (* The write of the response waits from its start: the client does not
+             read. *)
+          let handler _ =
+            Response.string (String.make Server_support.big 'x')
+          in
+          Sim_support.manual
+          @@ fun sim ->
+          on_tcp ~handler sim
+          @@ fun _ client c ->
+          let t0 = Time.now Mono in
+          Flow.write_string client (get "/") ;
+          Sim_support.ends_at sim ~t0 write_w c )
+    ; test "a request body that stops gets 408 at the read timeout" (fun () ->
+          Sim_support.manual
+          @@ fun sim ->
+          on_tcp sim
+          @@ fun s client _ ->
+          let t0 = Time.now Mono in
+          Flow.write_string client
+            "POST /echo HTTP/1.1\r\n\
+             Host: a.example\r\n\
+             Content-Length: 10\r\n\
+             \r\n\
+             01234" ;
+          let reader =
+            Sim_support.call ~name:"reader" s (fun () ->
+                response client request_timeout )
+          in
+          Sim_support.ends_at sim ~t0 read_r reader )
+    ; test "each read of a request body gets the read timeout" (fun () ->
+          (* The body has no deadline. Its bytes come 3 s apart, less than R,
+             and all of them take more than R. *)
+          Sim_support.manual
+          @@ fun sim ->
+          on_tcp sim
+          @@ fun _ client _ ->
+          Flow.write_string client
+            "POST /echo HTTP/1.1\r\n\
+             Host: a.example\r\n\
+             Content-Length: 4\r\n\
+             \r\n" ;
+          String.iter
+            (fun c ->
+              Sim_support.advance sim (Span.s 3) ;
+              Flow.write_string client (String.make 1 c) )
+            "abcd" ;
+          response client
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             Content-Length: 4\r\n\
+             \r\n\
+             abcd" )
+    ; test "a drain that comes one byte at a time ends at the drain deadline"
+        (fun () ->
+          (* The handler does not read the body. The engine drains it, and the
+             client sends one byte each second. At the drain deadline the engine
+             lingers: the client reads the end of the stream. *)
+          Sim_support.manual
+          @@ fun sim ->
+          on_tcp sim
+          @@ fun s client _ ->
+          let t0 = Time.now Mono in
+          Flow.write_string client
+            "POST /ignore HTTP/1.1\r\n\
+             Host: a.example\r\n\
+             Content-Length: 10\r\n\
+             \r\n" ;
+          response client ignored ;
+          let writer =
+            Sim_support.call ~name:"client" s (fun () ->
+                for _ = 1 to 10 do
+                  Time.sleep Mono (Span.s 1) ;
+                  Flow.write_string client "x"
+                done )
+          in
+          let reader =
+            Sim_support.call ~name:"reader" s (fun () ->
+                Flow.read client (Bytes.create 1) 0 1 )
+          in
+          equal int ~msg:"the end of the stream" 0
+            (Sim_support.ends_at sim ~t0 read_r reader) ;
+          Sim_support.cancel writer )
+    ; test "a linger ends at the linger timeout" (fun () ->
+          (* A request with no Host gets 400, then the engine lingers. The
+             client sends nothing more and does not close. *)
+          Sim_support.manual
+          @@ fun sim ->
+          on_tcp sim
+          @@ fun _ client c ->
+          let t0 = Time.now Mono in
+          Flow.write_string client "GET / HTTP/1.1\r\n\r\n" ;
+          Sim_support.ends_at sim ~t0 linger_l c )
+    ; test "an upgrade after a cancelled read of the body gets 500" (fun () ->
+          (* A child of the handler reads the body and waits for the rest. The
+             handler cancels the child, so the body failed with the cancel of a
+             different fiber. The engine must not read the body again for the
+             upgrade. *)
+          let handler req =
+            Fiber.scope (fun s ->
+                let child =
+                  Fiber.fork_promise s (fun () ->
+                      Body.to_string (Request.body req) )
+                in
+                Fiber.yield () ;
+                Promise.cancel child ;
+                match Promise.await child with
+                | _ ->
+                    ()
+                | exception Promise.Cancelled ->
+                    () ) ;
+            Response.upgrade ~headers:upgrade_echo echo_upgraded
+          in
+          Sim_support.manual
+          @@ fun sim ->
+          on_tcp ~handler sim
+          @@ fun _ client _ ->
+          Flow.write_string client
+            "GET /ws HTTP/1.1\r\n\
+             Host: a.example\r\n\
+             Upgrade: echo\r\n\
+             Connection: Upgrade\r\n\
+             Content-Length: 5\r\n\
+             \r\n\
+             ab" ;
+          response client
+            "HTTP/1.1 500 Internal Server Error\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             Content-Length: 22\r\n\
+             Connection: close\r\n\
+             \r\n\
+             Internal Server Error\n" ) ]
 
 let () =
   exit
@@ -2356,4 +2617,4 @@ let () =
        ; smuggling_tests
        ; race_tests
        ; handler_error_tests
-       ; deadline_tests ] )
+       ; tcp_tests ] )
