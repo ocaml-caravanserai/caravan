@@ -20,8 +20,8 @@ type t =
   ; cancel_on_disconnect: bool
   ; on_error: exn -> Printexc.raw_backtrace -> unit }
 
-(* The default [on_error]. It writes with stdlib I/O, which blocks the domain on
-   a slow [stderr]. *)
+(* The default [on_error]. It writes with stdlib I/O, which blocks the domain
+   when the standard error is slow. *)
 let write_error exn bt =
   Printf.eprintf "caravan: %s\n%s%!" (Printexc.to_string exn)
     (Printexc.raw_backtrace_to_string bt)

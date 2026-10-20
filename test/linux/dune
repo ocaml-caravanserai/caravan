@@ -1,0 +1,29 @@
+; The programs of test/linux run in the OS world of weft. weft.linux builds
+; only on Linux.
+
+; The child process of the signal tests of test_linux.
+
+(executable
+ (name serve_until_signal)
+ (enabled_if
+  (= %{system} linux))
+ (modules serve_until_signal)
+ (libraries caravan caravan.run weft))
+
+; The server of make conformance.
+
+(executable
+ (name conformance_server)
+ (enabled_if
+  (= %{system} linux))
+ (modules conformance_server)
+ (libraries caravan caravan.run conformance_app weft))
+
+; The server of make autobahn.
+
+(executable
+ (name autobahn_server)
+ (enabled_if
+  (= %{system} linux))
+ (modules autobahn_server)
+ (libraries caravan caravan.run caravan.websocket weft))
