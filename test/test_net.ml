@@ -377,11 +377,10 @@ let accept_loop_tests =
           raises_match is_bad_fd (fun () -> Server.wait server) ;
           equal int ~msg:"errors reported" 0 (List.length (Atomic.get errors)) ;
           Flow.close c )
-    ; test "the acceptor lets the other fibers run between two accepts"
-        (fun () ->
+    ; test "the acceptor lets the other fibers run after 16 accepts" (fun () ->
           Sim_support.manual
           @@ fun sim ->
-          let pairs = List.init 3 (fun _ -> Weft_sim.socket_pair sim) in
+          let pairs = List.init 17 (fun _ -> Weft_sim.socket_pair sim) in
           let l = Fake_queued_listener.make (List.map snd pairs) in
           Fiber.scope
           @@ fun sw ->
@@ -396,11 +395,11 @@ let accept_loop_tests =
                 Sim_support.await
                   (Sim_support.call s (fun () -> Server.open_connections server)) )
           in
-          is_true
-            ~msg:(Printf.sprintf "connections at the first switch: %d" seen)
-            (seen < 3) ;
+          (* 16, not 17: the acceptor yields after the 16th accept. Not 1: it
+             does not yield after each accept (review R2-1 of round 2). *)
+          equal int ~msg:"connections at the first switch" 16 seen ;
           Weft_sim.settle sim ;
-          equal int ~msg:"open connections" 3 (Server.open_connections server) ;
+          equal int ~msg:"open connections" 17 (Server.open_connections server) ;
           Server.shutdown server ;
           Server.wait server ;
           List.iter (fun (c, _) -> Net.close c) pairs )
