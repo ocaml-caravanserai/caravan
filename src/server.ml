@@ -107,11 +107,13 @@ let acceptor (config : Config.t) (module L : LISTENER) l ~conns ~slots ~stop
             with
             | () ->
                 handed := true ;
-                (* weft does not switch at an accept that finds a connection.
-                   The yield lets the other fibers of the domain run between two
-                   accepts. A cancel at the yield leaves the slot with the
+                (* The acceptor yields after each 16 accepts. weft does not
+                   switch at an accept that finds a connection. A yield after
+                   each accept made the accepts slow on a busy domain (review
+                   R2-1 of round 2): each yield can wait for a full round of the
+                   run queue. A cancel at the yield leaves the slot with the
                    connection. *)
-                Fiber.yield () ;
+                if id land 15 = 15 then Fiber.yield () ;
                 `Next
             | exception Fiber.Scope_closed ->
                 (* [conns] is cancelled. The next sync raises the cancel. *)
