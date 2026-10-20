@@ -37,8 +37,9 @@
   weft.sim
   windtrap
   http-date
-  ; test_client compares Resolver.numeric with the parser of Unix. No fiber
-  ; code of the suites calls Unix.
+  ; test_client compares Resolver.numeric with the parser of Unix.
+  ; test_net puts the standard error on a broken pipe for one test
+  ; (with_broken_stderr). No fiber code of the suites calls Unix.
   unix)
  (deps
   (glob_files ../src/*.ml)
