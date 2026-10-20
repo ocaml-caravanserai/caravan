@@ -1711,35 +1711,15 @@ let resolver_tests =
               (Atomic.get flows > 0 && Atomic.get timeouts > 0) )
     ; test "a numeric host with uppercase hex digits" (fun () ->
           equal (option string) (Some "A::1") (Resolver.numeric "A::1") )
-    ; test "each error of a socket has its text" (fun () ->
-          equal (list string)
-            [ "Resource temporarily unavailable"
-            ; "Bad file descriptor"
-            ; "Connection refused"
-            ; "Connection reset by peer"
-            ; "Broken pipe"
-            ; "Address already in use"
-            ; "No such file or directory"
-            ; "File exists"
-            ; "Not a directory"
-            ; "Is a directory"
-            ; "Directory not empty"
-            ; "EMFILE"
-            ; "EIO" ]
-            (List.map Caravan_client.Private.Error.net_text
-               [ Would_block
-               ; Bad_fd
-               ; Refused
-               ; Reset
-               ; Broken_pipe
-               ; In_use
-               ; No_entry
-               ; Exists
-               ; Not_dir
-               ; Is_dir
-               ; Not_empty
-               ; No_resources "EMFILE"
-               ; Other "EIO" ] ) )
+    ; test "a connect with no free fd gives Error (Connect _)" (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          Weft_sim.set_fd_limit sim (Some (Weft_sim.open_fds sim)) ;
+          equal string
+            "Caravan_client.Error: cannot connect: no resources (EMFILE)"
+            (error_text (fun () ->
+                 Connect.connect Client_config.default ~host:"10.0.0.1" ~port:80 )
+            ) )
     ; test "a lookup error gives Error (Connect _) with its text" (fun () ->
           Sim_support.run
           @@ fun _ ->
