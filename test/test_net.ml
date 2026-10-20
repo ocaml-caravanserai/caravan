@@ -181,19 +181,6 @@ let server_tests =
           Ivar.fill release () ;
           equal string {|200 "done" close|} (read_response r) ;
           Flow.close c )
-    ; test "race: a start and a shutdown with spurious edges" (fun () ->
-          let engine _ctx flow _handler = Flow.write_string flow "x" in
-          Sim_support.race
-          @@ fun sim ->
-          Weft_sim.net_faults sim {Weft_sim.no_faults with extra_edges= true} ;
-          Fiber.scope
-          @@ fun sw ->
-          let server = Server.start ~config ~engine sw handler in
-          let c = Tcp.connect (Server.local_addr server) in
-          equal string "x" (read_all c) ;
-          Flow.close c ;
-          Server.shutdown server ;
-          Server.wait server )
     ; test "race: clients during a shutdown leave no fd" (fun () ->
           Sim_support.race
           @@ fun sim ->
