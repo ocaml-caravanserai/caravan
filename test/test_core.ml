@@ -1283,13 +1283,14 @@ let accept_error_tests =
    as text. It does not read run, because caravan.run uses Weft_linux. *)
 
 (* The texts that the libraries must not contain. The first text is the name of
-   the old effects library, in two parts, so that a search of the tree for that
-   name finds only dune-project and the flake. The other texts are the worlds
-   and the internals of weft, the OS, the time and the processes of the stdlib,
-   the stdio of the stdlib, and the locks of the stdlib. clock.mli tells that
-   Clock.to_ns and Clock.of_ns are for the worlds and the scheduler only.
-   "read_line ()" is the read of the stdlib: the libraries have their own
-   read_line functions. Fiber.Mutex and Fiber.Semaphore are permitted. *)
+   the old effects library, in two parts, so that a search for that name in src,
+   client, websocket, run, examples and test finds nothing. The other texts are
+   the worlds and the internals of weft, the OS, the time and the processes of
+   the stdlib, the stdio of the stdlib, and the locks of the stdlib. The
+   internals of weft also have the names that follow "open Weft"
+   (Private.World). clock.mli tells that Clock.to_ns and Clock.of_ns are for the
+   worlds and the scheduler only. Fiber.Mutex and Fiber.Semaphore are
+   permitted. *)
 let forbidden =
   [ "Aff" ^ "ect"
   ; "Weft_linux"
@@ -1297,7 +1298,20 @@ let forbidden =
   ; "Weft_posix"
   ; "Weft_kqueue"
   ; "Weft.Private"
+  ; "Private.run_world"
+  ; "Private.scope_ctx"
+  ; "Private.ivar_state"
+  ; "Private.promise_report"
+  ; "Private.Commit"
+  ; "Private.World"
+  ; "Private.Op"
   ; "Private.Sched"
+  ; "Private.Event"
+  ; "Private.Net"
+  ; "Private.Chan"
+  ; "Private.Ring"
+  ; "Private.Job"
+  ; "Private.Process"
   ; "Clock.to_ns"
   ; "Clock.of_ns"
   ; "Unix."
@@ -1308,6 +1322,7 @@ let forbidden =
   ; "Sys.command"
   ; "Sys.signal"
   ; "Sys.set_signal"
+  ; "Sys.catch_break"
   ; "Sys.getenv"
   ; "Sys.readdir"
   ; "Sys.file_exists"
@@ -1323,6 +1338,9 @@ let forbidden =
   ; "Format.eprintf"
   ; "Format.std_formatter"
   ; "Format.err_formatter"
+  ; "Format.get_std_formatter"
+  ; "Format.get_err_formatter"
+  ; "Scanf."
   ; "stdout"
   ; "stderr"
   ; "stdin"
@@ -1330,11 +1348,43 @@ let forbidden =
   ; "open_out"
   ; "In_channel."
   ; "Out_channel."
-  ; "read_line ()"
-  ; "Printexc.print_backtrace"
+  ; "Printexc.print"
   ; "Mutex."
   ; "Condition."
   ; "Semaphore." ]
+
+(* The texts that must also end a word: the next character is not a character of
+   a name and not a dot. The first texts are an alias and an open of a module of
+   [forbidden] ("module M = Mutex", "open Unix"). An alias or an open of Private
+   is for "open Weft". The last texts are the reads of the stdin of the stdlib.
+   The libraries have their own read_line functions, and [hits] permits them
+   (see [reader_call]). *)
+let forbidden_words =
+  let modules =
+    [ "Unix"
+    ; "UnixLabels"
+    ; "Thread"
+    ; "Domain"
+    ; "Sys"
+    ; "Random"
+    ; "Printf"
+    ; "Format"
+    ; "Scanf"
+    ; "In_channel"
+    ; "Out_channel"
+    ; "Printexc"
+    ; "Mutex"
+    ; "Condition"
+    ; "Semaphore"
+    ; "Private" ]
+  in
+  List.concat_map
+    (fun m ->
+      List.concat_map
+        (fun use -> [use ^ m; use ^ "Stdlib." ^ m])
+        ["= "; "open "; "open! "] )
+    modules
+  @ ["read_line"; "read_int"; "read_float"]
 
 (* The permitted uses: a file and a text of [forbidden]. *)
 let allowed =
@@ -1353,25 +1403,45 @@ let is_ident_char = function
 (* [hits text] gives the line number and the text of each forbidden text in
    [text]. It is a plain match, with no lexer: a comment or a string must not
    contain a forbidden text. A match must start a word, so "print_" does not
-   match "pp_print_string". A lock of the stdlib does not match after
-   "Fiber.". *)
+   match "pp_print_string". A text of [forbidden_words] must also end a word, so
+   "read_int" does not match "read_into". A lock of the stdlib does not match
+   after "Fiber.". The read_line functions of the libraries take the reader [r]
+   as the first argument, thus "read_line r " does not match. Also
+   "Buf_reader.read_line" does not match. *)
 let hits text =
   let n = String.length text in
   let at i sub =
     let k = String.length sub in
-    i + k <= n && String.sub text i k = sub
+    let rec same j = j = k || (text.[i + j] = sub.[j] && same (j + 1)) in
+    i + k <= n && same 0
   in
-  let after_fiber i = i >= 6 && String.sub text (i - 6) 6 = "Fiber." in
+  let ends_word i = i = n || not (is_ident_char text.[i] || text.[i] = '.') in
+  let after i prefix =
+    let k = String.length prefix in
+    i >= k && at (i - k) prefix
+  in
   let is_lock sub = List.mem sub ["Mutex."; "Condition."; "Semaphore."] in
+  let reader_call i sub =
+    sub = "read_line" && (at (i + 9) " r " || after i "Buf_reader.")
+  in
   let line = ref 1 and found = ref [] in
   for i = 0 to n - 1 do
     if i > 0 && text.[i - 1] = '\n' then incr line ;
-    if i = 0 || not (is_ident_char text.[i - 1]) then
+    if i = 0 || not (is_ident_char text.[i - 1]) then begin
       List.iter
         (fun sub ->
-          if at i sub && not (is_lock sub && after_fiber i) then
+          if at i sub && not (is_lock sub && after i "Fiber.") then
             found := (!line, sub) :: !found )
-        forbidden
+        forbidden ;
+      List.iter
+        (fun sub ->
+          if
+            at i sub
+            && ends_word (i + String.length sub)
+            && not (reader_call i sub)
+          then found := (!line, sub) :: !found )
+        forbidden_words
+    end
   done ;
   List.rev !found
 
@@ -1391,17 +1461,48 @@ let source_tests =
                    let s = Mutex.create ()\n\
                    let p = Format.pp_print_string\n\
                    let a = Net.Unix path\n\
-                   let l = Buf_reader.read_line r ~max\n" ) )
+                   let l = Buf_reader.read_line r ~max\n\
+                   module M = Mutex\n\
+                   module U = Stdlib.Unix\n\
+                   open In_channel\n\
+                   let open! Domain in\n\
+                   let f = read_line\n\
+                   let i = read_int ()\n\
+                   let k = Buf_reader.read_into r b 0 1\n\
+                   let () = Printexc.print f x\n\
+                   let () = Sys.catch_break true\n\
+                   let x = Scanf.scanf \"%d\" Fun.id\n\
+                   let ppf = Format.get_std_formatter ()\n\
+                   let w = Private.World.x\n\
+                   let j = Private.Job.x\n\
+                   let p = Private.Process.x\n\
+                   module P = Private\n\
+                   let c = Private.Cancel.check\n\
+                   module F = Fiber.Mutex\n" ) )
           @@ __POS_OF__
                {|
             1 Unix.
             2 print_
             4 Mutex.
+            8 = Mutex
+            9 = Stdlib.Unix
+            10 open In_channel
+            11 open! Domain
+            12 read_line
+            13 read_int
+            15 Printexc.print
+            16 Sys.catch_break
+            17 Scanf.
+            18 Format.get_std_formatter
+            19 Private.World
+            20 Private.Job
+            21 Private.Process
+            22 = Private
             |} )
     ; test "the libraries use only weft for the time, the I/O and the domains"
         (fun () ->
-          (* dune runs the test in _build/default/test, the mutation runner can
-             run it in the root. *)
+          (* dune runs the test in _build/default/test. dune exec runs it in the
+             root. *)
           let root = if Sys.file_exists "../src/config.ml" then ".." else "." in
           let files dir =
             Sys.readdir (Filename.concat root dir)
