@@ -3087,6 +3087,53 @@ let timed_tests =
           equal string "Caravan_client.Error: write timeout"
             (Sim_support.ends_at sim ~t0 write_w c) ;
           is_true ~msg:"the producer got the error" (is_set raised) )
+    ; test "a second blocked write gets a new write timeout" (fun () ->
+          (* Two writes of 100 KiB each. The window of the simulator is 64 KiB.
+             The first write waits from t0. At t0 + 10 s the server reads 64
+             KiB: the first write ends, and the second write waits from that
+             time. *)
+          let part = String.make (100 * 1024) 'x' in
+          let two_parts =
+            Body.of_writer
+              ~length:(2 * String.length part)
+              (fun w ->
+                Body.Writer.write_string w part ;
+                Body.Writer.flush w ;
+                Body.Writer.write_string w part ;
+                Body.Writer.flush w )
+          in
+          with_timed_exchange ~exchange:(fun run ->
+              Printf.sprintf "status %d"
+                (status (run (req ~meth:Method.POST ~body:two_parts "/"))) )
+          @@ fun ~sim ~server ~t0 c ->
+          let t1 = t0 +: Span.s 10 in
+          Sim_support.advance_to sim t1 ;
+          ignore (Server_support.read_exactly server (64 * 1024)) ;
+          equal string "Caravan_client.Error: write timeout"
+            (Sim_support.ends_at sim ~t0:t1 write_w c) )
+    ; test "a wake by the end of the writer keeps the read deadline" (fun () ->
+          (* The read of the body waits from t0. At t0 + 3 s the writer ends:
+             the read wakes, and waits again with the same deadline. *)
+          let gate = Ivar.create () in
+          let gated =
+            Body.of_writer (fun w ->
+                Body.Writer.write_string w "abc" ;
+                Body.Writer.flush w ;
+                wait gate )
+          in
+          with_timed_exchange ~exchange:(fun run ->
+              let b = body (run (req ~meth:Method.POST ~body:gated "/")) in
+              let n = Body.read b (Bytes.create 8) 0 8 in
+              Printf.sprintf "%d bytes, then %s" n
+                (error_text (fun () -> Body.to_string b)) )
+          @@ fun ~sim ~server ~t0 c ->
+          ignore (read_head (Buf_reader.of_flow server)) ;
+          Flow.write_string server
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab" ;
+          Sim_support.advance_to sim (t0 +: Span.s 3) ;
+          fill gate ;
+          equal string "2 bytes, then Caravan_client.Error: read timeout"
+            (Sim_support.ends_at sim ~t0 read_d c) )
     ; test
         "a write error before the end of the request starts the response \
          deadline" (fun () ->
