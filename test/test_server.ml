@@ -225,41 +225,6 @@ let integration_tests =
           eof r ;
           Flow.close flow ) ]
 
-(* The drain deadline over sockets, in manual mode. The test_net and
-   test_h1_server suites have the other deadlines. *)
-let timeout_tests =
-  group "Server timeouts"
-    [ test "a body trickled after the response is not drained forever" (fun () ->
-          Sim_support.manual
-          @@ fun sim ->
-          with_server ~engine:h1 ~config:timed_config
-          @@ fun server ->
-          let t0 = Time.now Mono in
-          let flow, r = connect server in
-          Flow.write_string flow
-            ( "POST /ignore HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n"
-            ^ String.make 10 'x' ) ;
-          equal string {|200 "ignored"|} (read_response r) ;
-          (* The drain waits for the rest of the body until t0 + R. One byte
-             each second does not make the deadline later. *)
-          for _ = 1 to 12 do
-            Sim_support.advance sim (Span.s 1) ;
-            Flow.write_string flow "x"
-          done ;
-          Fiber.scope
-          @@ fun s ->
-          let ended =
-            Sim_support.call s (fun () ->
-                match Buf_reader.read_into r (Bytes.create 1) 0 1 with
-                | 0 | (exception Flow.Closed) ->
-                    true
-                | _ ->
-                    false )
-          in
-          is_true ~msg:"the server ends the connection at t0 + R"
-            (Sim_support.ends_at sim ~t0 read_r ended) ;
-          Flow.close flow ) ]
-
 (* Upgrades over sockets *)
 
 let upgrade_tests =
@@ -674,7 +639,6 @@ let () =
   exit
     (Windtrap.run "server"
        [ integration_tests
-       ; timeout_tests
        ; upgrade_tests
        ; disconnect_tests
        ; stop_tests

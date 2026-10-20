@@ -64,8 +64,6 @@ let is_emfile = function
   | _ ->
       false
 
-let starts_with prefix s = is_true ~msg:s (String.starts_with ~prefix s)
-
 let ends_with suffix s = is_true ~msg:s (String.ends_with ~suffix s)
 
 (* [read_all] of [c], and an end of the stream by a reset. *)
@@ -765,46 +763,15 @@ let emfile_tests =
           Flow.close c2 ) ]
 
 (* The HTTP/1.1 deadlines over the server, in manual mode, with the spans of
-   [timed_config]. *)
+   [timed_config]. These tests also examine the server: the slot of a
+   connection, the stop and the Date field. test_h1_server has the head and read
+   deadlines. *)
 let h1_deadline_tests =
   let with_server ?(config = timed_config) ?handler f =
     with_server ~config ~engine:h1 ?handler f
   in
   group "H1 deadlines over the server"
-    [ test "a head that completes 1 ns before the header timeout gets 200"
-        (fun () ->
-          Sim_support.manual
-          @@ fun sim ->
-          with_server
-          @@ fun server ->
-          let t0 = Time.now Mono in
-          let c, r = connect server in
-          (* The connection waits for its first request until t0 + H. At t0 + 1
-             s, half a head comes: the engine waits for the rest until t0 + 1 s
-             + H. *)
-          Sim_support.advance sim (Span.s 1) ;
-          Flow.write_string c "GET / HTTP/1.1\r\n" ;
-          Sim_support.advance_to sim (just_before (t0 +: Span.s 1 +: header_h)) ;
-          Flow.write_string c "Host: x\r\n\r\n" ;
-          equal string {|200 "hello"|} (read_response r) ;
-          Flow.close c )
-    ; test "a head that is not complete at the header timeout gets 408"
-        (fun () ->
-          Sim_support.manual
-          @@ fun sim ->
-          with_server
-          @@ fun server ->
-          let t0 = Time.now Mono in
-          let c = Tcp.connect (Server.local_addr server) in
-          Sim_support.advance sim (Span.s 1) ;
-          Flow.write_string c "GET / HTTP/1.1\r\n" ;
-          Fiber.scope
-          @@ fun s ->
-          let response = Sim_support.call s (fun () -> read_to_end c) in
-          starts_with "HTTP/1.1 408"
-            (Sim_support.ends_at sim ~t0:(t0 +: Span.s 1) header_h response) ;
-          Flow.close c )
-    ; test "a kept-alive connection closes at the idle timeout" (fun () ->
+    [ test "a kept-alive connection closes at the idle timeout" (fun () ->
           Sim_support.manual
           @@ fun sim ->
           with_server
@@ -844,29 +811,6 @@ let h1_deadline_tests =
           (* 1 s is before each deadline of the connection. *)
           Sim_support.advance sim (Span.s 1) ;
           equal string "Date: Sun, 06 Nov 1994 08:49:38 GMT" (date ()) ;
-          Flow.close c )
-    ; test "a body read that waits until the read timeout gets 408" (fun () ->
-          let handler req =
-            Response.string (Body.to_string (Request.body req))
-          in
-          Sim_support.manual
-          @@ fun sim ->
-          with_server ~handler
-          @@ fun server ->
-          let t0 = Time.now Mono in
-          let c = Tcp.connect (Server.local_addr server) in
-          Flow.write_string c
-            "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n" ;
-          (* The handler reads the body: each read that waits gets
-             [read_timeout]. *)
-          let t1 = just_before (t0 +: read_r) in
-          Sim_support.advance_to sim t1 ;
-          Flow.write_string c "a" ;
-          Fiber.scope
-          @@ fun s ->
-          let response = Sim_support.call s (fun () -> read_to_end c) in
-          starts_with "HTTP/1.1 408"
-            (Sim_support.ends_at sim ~t0:t1 read_r response) ;
           Flow.close c )
     ; test
         "a response write that waits until the write timeout ends the \
