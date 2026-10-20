@@ -2784,6 +2784,54 @@ let timed_server_tests =
                 (List.nth frames (List.length frames - 1)) ) ;
           equal (list string) [] !errors ) ]
 
+(* Races on 4 domains *)
+
+let race_tests =
+  group "Races"
+    [ test "race: recv, send and close set deadlines at the same time" (fun () ->
+          (* A reader inside a slow frame sets its read timeout before each
+             read. A sender waits in a write, and a close sets the two deadlines
+             of the flow from a different domain. The three calls end at the
+             close deadline. The payload of the sender is 200 KiB. *)
+          Sim_support.race ~guard:(Span.s 60)
+          @@ fun sim ->
+          with_socket ~close_timeout:ws_close ~write_timeout:ws_write
+            ~read_timeout:ws_read sim
+          @@ fun c peer ->
+          in_scope
+          @@ fun s ->
+          let t0 = Time.now Mono in
+          let timed f =
+            call s (fun () ->
+                let r = outcome f in
+                (r, Time.diff Mono (Time.now Mono) t0) )
+          in
+          (* A frame of 100 bytes that comes one byte each 2 s. *)
+          let frame = client Text (String.make 100 'x') in
+          let _slow =
+            call s (fun () ->
+                try
+                  String.iter
+                    (fun ch ->
+                      Flow.write_string peer (String.make 1 ch) ;
+                      Time.sleep Mono (Span.s 2) )
+                    frame
+                with Flow.Closed -> () )
+          in
+          let reader = timed (fun () -> ignore (Ws.recv c)) in
+          let sender =
+            timed (fun () -> Ws.send c (Binary (String.make (200 * 1024) 'x')))
+          in
+          (* The first byte of the frame shows that the sender holds the
+             writer. *)
+          ignore (Flow.read peer (Bytes.create 1) 0 1) ;
+          let closer = timed (fun () -> Ws.close c) in
+          let closed = ("closed 1006 \"\"", ws_close) in
+          equal
+            (list (pair string Server_support.span))
+            [closed; closed; ("ended", ws_close)]
+            (List.map await [reader; sender; closer]) ) ]
+
 let () =
   exit
     (Windtrap.run "websocket"
@@ -2797,4 +2845,5 @@ let () =
        ; handshake_tests
        ; server_tests
        ; time_tests
-       ; timed_server_tests ] )
+       ; timed_server_tests
+       ; race_tests ] )
