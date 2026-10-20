@@ -157,9 +157,9 @@ let with_breakable ?on_write_timeout ?(on_release = fun _ ~reusable:_ -> ())
 
 (* [f ~scope ~server ~writers ~conn ~taken] with a client connection over a
    socket pair of [sim]. After a write sends its bytes, it waits for [release]
-   if [hold] is true for all the bytes sent at that time. [taken] counts the
-   bytes that the client took. *)
-let with_held_writes ~hold ~release sim f =
+   if [hold] is true for all the bytes sent at that time. A cancel of that wait
+   fills [write_cancelled]. [taken] counts the bytes that the client took. *)
+let with_held_writes ?(write_cancelled = Ivar.create ()) ~hold ~release sim f =
   Sim_support.with_pair sim
   @@ fun a b ->
   let real = Tcp.flow a and server = Tcp.flow b in
@@ -167,7 +167,9 @@ let with_held_writes ~hold ~release sim f =
   let write buf off len =
     Flow.write real buf off len ;
     Buffer.add_subbytes sent buf off len ;
-    if hold (Buffer.contents sent) then wait release
+    if hold (Buffer.contents sent) then (
+      try wait release
+      with Fiber.Cancelled _ as e -> fill write_cancelled ; raise e )
   in
   let counted = Server_support.counted ~write real in
   let client = counted.flow and taken = counted.read_bytes in
@@ -1403,7 +1405,189 @@ let exchange_tests =
           check_settled t.sim ~msg:"released, not reusable" (fun () ->
               t.releases () = [false] ) ;
           equal int ~msg:"the client socket closed" (fds - 1)
-            (Weft_sim.open_fds t.sim) ) ]
+            (Weft_sim.open_fds t.sim) )
+    ; test "a malformed chunk gives Bad_response" (fun () ->
+          with_conn
+          @@ fun t ->
+          let s =
+            serve t (fun r ->
+                ignore (read_request r) ;
+                respond t
+                  "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n" )
+          in
+          let resp = t.run (req "/") in
+          await s ;
+          equal string
+            "Caravan_client.Error: bad response: 400 Bad Request (invalid \
+             chunk size)"
+            (error_text (fun () -> Body.to_string (body resp))) )
+    ; test "a bad request raises before the exchange" (fun () ->
+          with_conn
+          @@ fun t ->
+          raises_match is_invalid_arg (fun () -> t.run (req "/a#b")) ;
+          equal (list bool) [true] (t.releases ()) ;
+          Weft_sim.settle t.sim ;
+          is_true ~msg:"no byte for the server"
+            (Flow.read_now t.server (Bytes.create 1) 0 1 = None) )
+    ; test "a cancelled reader stops also when the input is ready" (fun () ->
+          (* All the body is in the socket of the client: no read waits. The
+             reader takes the bytes of its buffer, then its next read raises the
+             cancel. *)
+          with_conn
+          @@ fun t ->
+          let n = 60000 in
+          let s =
+            serve t (fun r ->
+                ignore (read_request r) ;
+                respond t
+                  (Printf.sprintf
+                     "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" n
+                     (String.make n 'x') ) )
+          in
+          let b = body (t.run (req "/")) in
+          await s ;
+          Weft_sim.settle t.sim ;
+          ignore (Body.read b (Bytes.create 1) 0 1) ;
+          let got = ref 0 in
+          raises_match
+            (function Fiber.Cancelled Exit -> true | _ -> false)
+            (fun () ->
+              Fiber.scope (fun s ->
+                  Fiber.cancel s Exit ;
+                  let buf = Bytes.create 1024 in
+                  while true do
+                    got := !got + Body.read b buf 0 1024
+                  done ) ) ;
+          is_true
+            ~msg:(Printf.sprintf "%d bytes after the cancel" !got)
+            (!got < Conn.buffer_size) ;
+          equal (list bool) [false] (t.releases ()) )
+    ; test "a cancel during the wait for the last writes stops the writer first"
+        (fun () ->
+          let hold = Ivar.create () and write_cancelled = Ivar.create () in
+          Sim_support.run
+          @@ fun sim ->
+          with_held_writes ~write_cancelled
+            ~hold:(fun _ -> true)
+            ~release:hold sim
+          @@ fun ~scope ~server ~writers ~conn ~taken:_ ->
+          let releases = ref [] in
+          let r = Buf_reader.of_flow server in
+          let s =
+            Sim_support.call ~name:"server" scope (fun () ->
+                ignore (read_request r) ;
+                Flow.write_string server
+                  "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" )
+          in
+          let caller =
+            Sim_support.call ~name:"caller" scope (fun () ->
+                Body.to_string (body (exchange writers conn releases (req "/"))) )
+          in
+          await s ;
+          is_false ~msg:"the read waits for the last write"
+            (Sim_support.ended sim caller) ;
+          Sim_support.cancel caller ;
+          raises Promise.Cancelled (fun () -> ignore (await caller)) ;
+          (* The release waits for the end of the writer. *)
+          is_true ~msg:"the writer got the cancel" (is_set write_cancelled) ;
+          equal (list bool) [false] !releases )
+    ; test
+        "the read that ends the body raises the error of the producer one time"
+        (fun () ->
+          with_conn
+          @@ fun t ->
+          let s =
+            serve t (fun r ->
+                ignore (read_head r) ;
+                respond t "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" ;
+                ignore (Buf_reader.peek_eof r) )
+          in
+          let go = Ivar.create () in
+          let failing =
+            Body.of_writer (fun w ->
+                Body.Writer.write_string w "abc" ;
+                Body.Writer.flush w ;
+                wait go ;
+                failwith "x" )
+          in
+          let b = body (t.run (req ~meth:Method.POST ~body:failing "/")) in
+          (* The producer fails before the read: the response and the input are
+             there, so the reads do not wait. *)
+          fill go ;
+          Weft_sim.settle t.sim ;
+          equal string "Failure(\"x\")" (error_text (fun () -> Body.to_string b)) ;
+          equal string "no error" (error_text (fun () -> Body.close b)) ;
+          equal (list bool) [false] (t.releases ()) ;
+          await s )
+    ; test "an error of the producer during a body read comes out of the read"
+        (fun () ->
+          with_conn
+          @@ fun t ->
+          let s =
+            serve t (fun r ->
+                ignore (read_head r) ;
+                respond t "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab" ;
+                ignore (Buf_reader.peek_eof r) )
+          in
+          let go = Ivar.create () in
+          let failing =
+            Body.of_writer (fun w ->
+                Body.Writer.write_string w "abc" ;
+                Body.Writer.flush w ;
+                wait go ;
+                failwith "x" )
+          in
+          let b = body (t.run (req ~meth:Method.POST ~body:failing "/")) in
+          equal int 2 (Body.read b (Bytes.create 8) 0 8) ;
+          let reader =
+            Sim_support.call ~name:"reader" t.scope (fun () ->
+                let read = error_text (fun () -> Body.to_string b) in
+                (read, error_text (fun () -> Body.close b)) )
+          in
+          is_false ~msg:"the read waits" (Sim_support.ended t.sim reader) ;
+          fill go ;
+          equal (pair string string)
+            ("Failure(\"x\")", "no error")
+            (await reader) ;
+          equal (list bool) [false] (t.releases ()) ;
+          await s )
+    ; test "a write error of the network has a printer" (fun () ->
+          equal string
+            "Caravan_client: a write of the request failed: \
+             Caravan__Flow.Closed"
+            (Printexc.to_string (Exchange.Net Flow.Closed)) )
+    ; test "a refused job gives the refusal, not the error of the close"
+        (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          Server_support.with_flows sim
+          @@ fun ~server:_ ~client ->
+          let writers = Fiber.scope (fun s -> Writers.make s) in
+          let conn = Conn.make ~host:"a" ~port:80 client
+          and releases = ref [] in
+          let source =
+            Body.of_source ~length:3
+              ~close:(fun () -> failwith "close")
+              (fun _ _ _ -> 0)
+          in
+          raises_match is_invalid_arg (fun () ->
+              exchange writers conn releases
+                (req ~meth:Method.POST ~body:source "/") ) )
+    ; test "race: a stop right after the start of the writers is no failure"
+        (fun () ->
+          (* The daemon of the writers can see the cancel of [stop] before its
+             wait for [stopping]. Its scope then raises Cancelled Stopped. The
+             daemon ends with no failure of [s]. *)
+          Sim_support.race
+          @@ fun _ ->
+          (* Few orders of the domains give that case: 50 tries for each
+             seed. *)
+          for _ = 1 to 50 do
+            Fiber.scope
+            @@ fun s ->
+            let writers = Writers.make s in
+            Writers.stop writers ; Writers.wait writers
+          done ) ]
 
 (* Resolver and connect *)
 
@@ -1624,7 +1808,45 @@ let resolver_tests =
               ~msg:
                 (Printf.sprintf "%d flows and %d timeouts" (Atomic.get flows)
                    (Atomic.get timeouts) )
-              (Atomic.get flows > 0 && Atomic.get timeouts > 0) ) ]
+              (Atomic.get flows > 0 && Atomic.get timeouts > 0) )
+    ; test "a numeric host with uppercase hex digits" (fun () ->
+          equal (option string) (Some "A::1") (Resolver.numeric "A::1") )
+    ; test "each error of a socket has its text" (fun () ->
+          equal (list string)
+            [ "Resource temporarily unavailable"
+            ; "Bad file descriptor"
+            ; "Connection refused"
+            ; "Connection reset by peer"
+            ; "Broken pipe"
+            ; "Address already in use"
+            ; "No such file or directory"
+            ; "File exists"
+            ; "Not a directory"
+            ; "Is a directory"
+            ; "Directory not empty"
+            ; "EMFILE"
+            ; "EIO" ]
+            (List.map Caravan_client.Private.Error.net_text
+               [ Would_block
+               ; Bad_fd
+               ; Refused
+               ; Reset
+               ; Broken_pipe
+               ; In_use
+               ; No_entry
+               ; Exists
+               ; Not_dir
+               ; Is_dir
+               ; Not_empty
+               ; No_resources "EMFILE"
+               ; Other "EIO" ] ) )
+    ; test "a lookup error gives Error (Connect _) with its text" (fun () ->
+          Sim_support.run
+          @@ fun _ ->
+          equal string
+            "Caravan_client.Error: cannot connect: EINVAL: a NUL byte in a \
+             string"
+            (error_text (fun () -> Resolver.resolve "a\000b")) ) ]
 
 (* Pool *)
 
@@ -1946,7 +2168,47 @@ let pool_tests =
           List.iter
             (fun (_, f) ->
               equal int ~msg:"closes of a flow" 1 (Atomic.get f.closes) )
-            (Atomic.get made) ) ]
+            (Atomic.get made) )
+    ; test "a stale connection leaves the connections in use" (fun () ->
+          Sim_support.run
+          @@ fun _ ->
+          let pool, made = fake_pool () in
+          let a, _ = Pool.checkout pool ~host:"a" ~port:80 in
+          Pool.release pool a ~reusable:true ;
+          Atomic.set (List.hd (made ())).server_closed true ;
+          let _, kind = Pool.checkout pool ~host:"a" ~port:80 in
+          is_true ~msg:"a new connection" (kind = `New) ;
+          equal int ~msg:"in use" 1 (Pool.in_use pool) )
+    ; test "a release leaves the connections in use" (fun () ->
+          Sim_support.run
+          @@ fun _ ->
+          let pool, _ = fake_pool () in
+          let a, _ = Pool.checkout pool ~host:"a" ~port:80 in
+          let b, _ = Pool.checkout pool ~host:"a" ~port:80 in
+          equal int 2 (Pool.in_use pool) ;
+          Pool.release pool a ~reusable:true ;
+          Pool.release pool b ~reusable:false ;
+          equal int 0 (Pool.in_use pool) )
+    ; test "close empties the pool" (fun () ->
+          Sim_support.run
+          @@ fun _ ->
+          let pool, _ = fake_pool () in
+          let a, _ = Pool.checkout pool ~host:"a" ~port:80 in
+          let _b, _ = Pool.checkout pool ~host:"b" ~port:80 in
+          Pool.release pool a ~reusable:true ;
+          Pool.close pool ;
+          equal (pair int int) ~msg:"idle hosts, in use" (0, 0)
+            (Pool.idle_hosts pool, Pool.in_use pool) )
+    ; test "close closes a reused connection in use" (fun () ->
+          Sim_support.run
+          @@ fun _ ->
+          let pool, made = fake_pool () in
+          let a, _ = Pool.checkout pool ~host:"a" ~port:80 in
+          Pool.release pool a ~reusable:true ;
+          let _, kind = Pool.checkout pool ~host:"a" ~port:80 in
+          is_true ~msg:"reused" (kind = `Reused) ;
+          Pool.close pool ;
+          equal (list bool) [true] (List.map is_closed (made ())) ) ]
 
 (* The pool against a model: one host, the clock of the world and fake flows.
    Each program runs in its own run of the simulator in manual mode, and makes
@@ -2215,6 +2477,21 @@ let scripts_in ?config scripts f =
 
 let with_scripts ?config scripts f =
   Sim_support.run @@ fun _ -> scripts_in ?config scripts f
+
+(* A server that answers at once, does not read the body, and waits for the end
+   of the connection. *)
+let answer_at_once flow r =
+  ignore (read_head r) ;
+  Flow.write_string flow "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n" ;
+  ignore (Buf_reader.peek_eof r)
+
+(* A request body that writes 3 bytes, then waits until [release] is filled. A
+   cancel fills [cancelled], then calls [on_cancel]. *)
+let held_body ?(on_cancel = ignore) ~release ~cancelled () =
+  Body.of_writer (fun w ->
+      Body.Writer.write_string w "abc" ;
+      Body.Writer.flush w ;
+      try wait release with e -> fill cancelled ; on_cancel () ; raise e )
 
 let api_tests =
   group "Caravan_client"
@@ -2909,7 +3186,122 @@ let api_tests =
               fail "run returned"
           | exception Fiber.Cancelled Exit ->
               () ) ;
-          equal string "Cancelled" !second ) ]
+          equal string "Cancelled" !second )
+    ; test "get parses a port with a 9 and refuses a host with no ]" (fun () ->
+          equal (pair string string) ("a:9", "/")
+            (C.Private.parse_url "http://a:9/") ;
+          raises_match is_invalid_arg (fun () ->
+              C.Private.parse_url "http://[::1/" ) )
+    ; test "with_response closes the body when f raises" (fun () ->
+          let eof = Ivar.create () in
+          let script flow r =
+            ignore (read_request r) ;
+            Flow.write_string flow
+              "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nabc" ;
+            ignore (Buf_reader.peek_eof r) ;
+            fill eof
+          in
+          with_scripts [script]
+          @@ fun client port _ ->
+          raises (Failure "f") (fun () ->
+              C.with_response client (at_port port "/") (fun _ -> failwith "f") ) ;
+          (* The client closes the connection of the unread body. *)
+          wait eof )
+    ; test "a close during the head wait on a reused connection gives Closed"
+        (fun () ->
+          (* The connection closes, and the client is closed: no retry. *)
+          let script flow r =
+            ignore (read_request r) ;
+            Flow.write_string flow
+              "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na" ;
+            ignore (read_request r) ;
+            ignore (Buf_reader.peek_eof r)
+          in
+          Sim_support.run
+          @@ fun sim ->
+          scripts_in [script]
+          @@ fun client port _ ->
+          equal string "a" (text (C.request client (at_port port "/"))) ;
+          Fiber.scope
+          @@ fun s ->
+          let second =
+            Sim_support.call ~name:"second" s (fun () ->
+                error_text (fun () -> C.request client (at_port port "/")) )
+          in
+          is_false ~msg:"the head wait" (Sim_support.ended sim second) ;
+          C.close client ;
+          equal string
+            "Caravan_client.Error: the connection closed before the response"
+            (await second) )
+    ; test "run gives the grace to the bodies also when f raises" (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          let release = Ivar.create ()
+          and cancelled = Ivar.create ()
+          and raised = Ivar.create () in
+          Fiber.scope
+          @@ fun s ->
+          let r =
+            Sim_support.call ~name:"run" s (fun () ->
+                scripts_in [answer_at_once]
+                @@ fun client port _ ->
+                ignore
+                  (C.request client
+                     (at_port port ~meth:Method.POST
+                        ~body:(held_body ~release ~cancelled ())
+                        "/" ) ) ;
+                fill raised ;
+                failwith "f" )
+          in
+          wait raised ;
+          is_false ~msg:"run waits for the body" (Sim_support.ended sim r) ;
+          fill release ;
+          raises (Failure "f") (fun () -> await r) ;
+          is_false ~msg:"the body got no cancel" (is_set cancelled) )
+    ; test "a cancel in the grace after f raised gives the exception of f"
+        (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          let release = Ivar.create ()
+          and cancelled = Ivar.create ()
+          and raised = Ivar.create () in
+          Fiber.scope
+          @@ fun s ->
+          let r =
+            Sim_support.call ~name:"run" s (fun () ->
+                scripts_in [answer_at_once]
+                @@ fun client port _ ->
+                ignore
+                  (C.request client
+                     (at_port port ~meth:Method.POST
+                        ~body:(held_body ~release ~cancelled ())
+                        "/" ) ) ;
+                fill raised ;
+                failwith "f" )
+          in
+          wait raised ;
+          is_false ~msg:"run waits for the body" (Sim_support.ended sim r) ;
+          Sim_support.cancel r ;
+          raises (Failure "f") (fun () -> await r) ;
+          is_true ~msg:"the body got the cancel" (is_set cancelled) )
+    ; test "the body of an upgrade response is empty" (fun () ->
+          equal string ""
+            (Body.to_string
+               (C.body (Response.upgrade ~status:Status.ok (fun _ -> ()))) ) )
+    ; test
+        "a request that raises before the exchange gives its error, not the \
+         error of the close" (fun () ->
+          Sim_support.run
+          @@ fun _ ->
+          C.run
+          @@ fun client ->
+          let body =
+            Body.of_source ~length:3
+              ~close:(fun () -> failwith "close")
+              (fun _ _ _ -> 0)
+          in
+          raises_match is_invalid_arg (fun () ->
+              C.request client (Request.make ~body Method.POST "/") ) ) ]
 
 (* The client and exact time. Each test runs in manual mode. *)
 
@@ -2962,21 +3354,6 @@ let with_timed_exchange ?(broken = false) ?failed ?on_write_timeout ?on_release
             Printexc.to_string (Caravan_client.Error e) )
   in
   test ~sim ~server ~t0 c
-
-(* A server that answers at once, does not read the body, and waits for the end
-   of the connection. *)
-let answer_at_once flow r =
-  ignore (read_head r) ;
-  Flow.write_string flow "HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n" ;
-  ignore (Buf_reader.peek_eof r)
-
-(* A request body that writes 3 bytes, then waits until [release] is filled. A
-   cancel fills [cancelled], then calls [on_cancel]. *)
-let held_body ?(on_cancel = ignore) ~release ~cancelled () =
-  Body.of_writer (fun w ->
-      Body.Writer.write_string w "abc" ;
-      Body.Writer.flush w ;
-      try wait release with e -> fill cancelled ; on_cancel () ; raise e )
 
 let timed_tests =
   group "Client and exact time"
