@@ -169,31 +169,19 @@ let with_breakable ?on_write_timeout ?(on_release = fun _ ~reusable:_ -> ())
    if [hold] is true for all the bytes sent at that time. A cancel of that wait
    fills [write_cancelled]. [taken] counts the bytes that the client took. *)
 let with_held_writes ?(write_cancelled = Ivar.create ()) ~hold ~release sim f =
-  Sim_support.with_pair sim
-  @@ fun a b ->
-  let real = Tcp.flow a and server = Tcp.flow b in
   let sent = Buffer.create 64 in
-  let write buf off len =
+  let write real buf off len =
     Flow.write real buf off len ;
     Buffer.add_subbytes sent buf off len ;
     if hold (Buffer.contents sent) then (
       try wait release
       with Fiber.Cancelled _ as e -> fill write_cancelled ; raise e )
   in
-  let counted = Server_support.counted ~write real in
-  let client = counted.flow and taken = counted.read_bytes in
-  Fiber.scope
-  @@ fun scope ->
-  let writers = Writers.make scope in
-  Fun.protect ~finally:(fun () ->
-      fill release ;
-      Writers.stop writers ;
-      Writers.wait writers ;
-      Flow.close server ;
-      Flow.close client )
-  @@ fun () ->
-  let conn = Conn.make ~host:"a" ~port:80 client in
-  f ~scope ~server ~writers ~conn ~taken
+  with_client_flow ~write sim
+  @@ fun ~scope ~server ~writers ~conn ~taken ->
+  (* The held writes end before the writers stop. *)
+  Fun.protect ~finally:(fun () -> fill release)
+  @@ fun () -> f ~scope ~server ~writers ~conn ~taken
 
 (* An exchange on [conn] that records its releases in [releases]. *)
 let exchange ?(config = Client_config.default) writers conn releases r =
