@@ -22,15 +22,6 @@ let stops phase = function
   | _ ->
       true
 
-let () =
-  Printexc.register_printer (function
-    | Net e ->
-        Some
-          ( "Caravan_client: a write of the request failed: "
-          ^ Printexc.to_string e )
-    | _ ->
-        None )
-
 let writer_error (e, bt) =
   match e with
   | Net Flow.Timeout ->
