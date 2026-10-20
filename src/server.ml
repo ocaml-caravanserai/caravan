@@ -54,12 +54,12 @@ let connection (config : Config.t) engine handler ~stop ~slots ~count ~id c peer
    fiber of the connection into [conns], until the stop. *)
 let acceptor (config : Config.t) (module L : LISTENER) l ~conns ~slots ~stop
     ~count engine handler =
-  (* With a slot held, accepts until a connection comes or the acceptor must
-     stop. An error of a connection is not reported: the acceptor accepts again.
-     An error for resources is reported, and the acceptor pauses for [pause] or
-     until the stop. [reported] tells that the acceptor reported an error of
-     this series: it reports only the first one (plan-m2 K25). An error of the
-     listener goes to the caller. *)
+  (* The acceptor holds a slot and accepts until a connection comes or the stop.
+     It does not report an error of a connection: it accepts again. It reports
+     an error for resources, then it pauses for [pause] or until the stop.
+     [reported] tells that it reported an error of this series: it reports only
+     the first one (plan-m2 K25). An error of the listener goes to the
+     caller. *)
   let rec accept_conn ~reported =
     match L.accept l with
     | c, peer ->
