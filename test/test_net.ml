@@ -895,6 +895,20 @@ let h1_deadline_tests =
           Flow.close c ;
           Flow.close c2 ) ]
 
+(* A handler that masks the cancel. In a shield, it fills [started], then it
+   fills [saw] with "stop" at the stop of the server, or with "limit" after 3 s.
+   The limit ends the handler if the stop does not come. *)
+let shielded_handler ~started ~saw req =
+  let stopping = Conn_info.stopping (Option.get (Request.conn req)) in
+  Fiber.shield (fun () ->
+      Ivar.fill started () ;
+      Ivar.fill saw
+        (sync
+           (choose
+              [ wrap stopping (fun () -> "stop")
+              ; wrap (Time.after Mono (Span.s 3)) (fun () -> "limit") ] ) ) ) ;
+  Response.string "late"
+
 (* The stop of the server and the connections, with Fake_engine. *)
 let stop_tests =
   group "Server stop and connections"
@@ -986,19 +1000,7 @@ let stop_tests =
     ; test "a handler that masks the cancel sees the stop after abort"
         (fun () ->
           let started = Ivar.create () and saw = Ivar.create () in
-          let handler req =
-            let stopping = Conn_info.stopping (Option.get (Request.conn req)) in
-            Fiber.shield (fun () ->
-                Ivar.fill started () ;
-                (* The limit ends the handler if the stop does not come. *)
-                Ivar.fill saw
-                  (sync
-                     (choose
-                        [ wrap stopping (fun () -> "stop")
-                        ; wrap (Time.after Mono (Span.s 3)) (fun () -> "limit")
-                        ] ) ) ) ;
-            Response.string "late"
-          in
+          let handler = shielded_handler ~started ~saw in
           Sim_support.manual
           @@ fun sim ->
           with_server ~config:timed_config ~handler
@@ -1016,18 +1018,7 @@ let stop_tests =
         "a handler that masks the cancel sees the stop when the caller of the \
          server is cancelled" (fun () ->
           let started = Ivar.create () and saw = Ivar.create () in
-          let handler req =
-            let stopping = Conn_info.stopping (Option.get (Request.conn req)) in
-            Fiber.shield (fun () ->
-                Ivar.fill started () ;
-                Ivar.fill saw
-                  (sync
-                     (choose
-                        [ wrap stopping (fun () -> "stop")
-                        ; wrap (Time.after Mono (Span.s 3)) (fun () -> "limit")
-                        ] ) ) ) ;
-            Response.string "late"
-          in
+          let handler = shielded_handler ~started ~saw in
           Sim_support.manual
           @@ fun sim ->
           let addr = Ivar.create () in

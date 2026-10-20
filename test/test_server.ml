@@ -23,19 +23,6 @@ let read_head r =
   in
   fields () ; status
 
-(* [read_n r n] reads [n] bytes of [r]. *)
-let read_n r n =
-  let buf = Bytes.create n in
-  let rec fill got =
-    if got < n then
-      match Buf_reader.read_into r buf got (n - got) with
-      | 0 ->
-          failwith "read_n: the end of the stream"
-      | k ->
-          fill (got + k)
-  in
-  fill 0 ; Bytes.to_string buf
-
 let eof r = is_true ~msg:"the end of the stream" (is_eof r)
 
 let integration_tests =
@@ -80,7 +67,7 @@ let integration_tests =
           let flow, r = connect server in
           Flow.write_string flow "GET /partial HTTP/1.0\r\n\r\n" ;
           ignore (read_head r) ;
-          equal string "partial" (read_n r 7) ;
+          equal string "partial" (read_buffered_exactly r 7) ;
           raises Flow.Closed (fun () ->
               Buf_reader.read_into r (Bytes.create 1) 0 1 ) ;
           Flow.close flow )
@@ -269,12 +256,12 @@ let upgrade_tests =
           List.iter
             (fun msg ->
               Flow.write_string flow msg ;
-              equal string msg (read_n r (String.length msg)) )
+              equal string msg (read_buffered_exactly r (String.length msg)) )
             ["ping"; "pong"; String.make 10_000 'x'] ;
           (* After all the HTTP deadlines of the connection. *)
           Time.sleep Mono (Span.s 60) ;
           Flow.write_string flow "still there" ;
-          equal string "still there" (read_n r 11) ;
+          equal string "still there" (read_buffered_exactly r 11) ;
           Flow.shutdown_send flow ;
           eof r ;
           Flow.close flow ;
@@ -309,7 +296,7 @@ let upgrade_tests =
           equal string "HTTP/1.1 200 OK" (read_head r) ;
           let msg = "through the tunnel and back" in
           Flow.write_string flow msg ;
-          equal string msg (read_n r (String.length msg)) ;
+          equal string msg (read_buffered_exactly r (String.length msg)) ;
           Flow.shutdown_send flow ;
           eof r ;
           Sim_support.await echo ;

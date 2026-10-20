@@ -359,6 +359,21 @@ let get ?conn path =
 let summary code body close =
   Printf.sprintf "%d %S%s" code body (if close then " close" else "")
 
+(* [read_buffered_exactly r n] reads [n] bytes of the reader [r] and gives them.
+   An end of the stream before the [n] bytes raises [Failure]. *)
+let read_buffered_exactly r n =
+  let buf = Bytes.create n in
+  let rec fill got =
+    if got < n then
+      match Buf_reader.read_into r buf got (n - got) with
+      | 0 ->
+          failwith
+            "read_buffered_exactly: the end of the stream before the bytes"
+      | k ->
+          fill (got + k)
+  in
+  fill 0 ; Bytes.to_string buf
+
 (* [read_response ~head ~field r] reads one response of [r] and gives its
    summary. [head] tells that the request was a HEAD. [field] gets each field
    line as it came. *)
@@ -399,17 +414,7 @@ let read_response ?(head = false) ?(field = ignore) r =
     else
       match find "content-length" with
       | Some n ->
-          let n = int_of_string n in
-          let buf = Bytes.create n in
-          let rec fill got =
-            if got < n then
-              match Buf_reader.read_into r buf got (n - got) with
-              | 0 ->
-                  failwith "read_response: the end of the stream in the body"
-              | k ->
-                  fill (got + k)
-          in
-          fill 0 ; Bytes.to_string buf
+          read_buffered_exactly r (int_of_string n)
       | None ->
           to_eof ""
   in
