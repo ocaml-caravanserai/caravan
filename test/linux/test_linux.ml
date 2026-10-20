@@ -1,7 +1,9 @@
 (* The test_linux suite (plan-m2 K17): the behavior of caravan on the OS, in
    Weft_linux.run. Each test runs one time on 1 domain and one time on 4
-   domains. A test waits for events, never for a time. The only real-time item
-   is the failure limit of 10 s for each test. *)
+   domains. A test waits for events, never for a time, except three items of
+   real time: the failure limit of 10 s for each test, the linger deadline of 5
+   s of test 7, and the fallback of 2 s of /slow of serve_until_signal, which
+   test 5 does not reach when the stop works. *)
 
 open Windtrap
 open Weft
@@ -221,7 +223,14 @@ let client_fds ~domains () =
 
 (* The child program, serve_until_signal.exe. The rule of test/linux/dune gives
    its path. *)
-let program () = Sys.getenv "CARAVAN_SERVE_UNTIL_SIGNAL"
+let program () =
+  match Sys.getenv_opt "CARAVAN_SERVE_UNTIL_SIGNAL" with
+  | Some path ->
+      path
+  | None ->
+      failwith
+        "CARAVAN_SERVE_UNTIL_SIGNAL is not set: run the suite with dune test, \
+         or set it to the path of serve_until_signal.exe"
 
 let status =
   let pp ppf : Process.status -> unit = function
