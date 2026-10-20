@@ -4,15 +4,20 @@ open Caravan
 
 (* The idle connections of each (host, port), the newest first, and the
    connections in use. A stdlib Mutex protects them. This is the only stdlib
-   lock of caravan (plan-m2 K4). The rule: no critical section holds the lock
-   across a sync, a world effect, or a call into weft or into a Flow. Thus each
-   critical section has only Hashtbl operations and field reads. The connect,
-   the checks of an idle connection, the close of a flow and the clock reads
-   ([Time.now] is a world effect) occur outside the lock. In the simulator, all
-   the virtual domains run on one OS thread, and a world effect can switch the
-   domain: a lock across it gives [Sys_error] at the next lock of the same
-   Mutex. A [Fiber.Mutex] is not a fit: its [lock] is a cancellation point, and
-   a deferred release runs in a cancelled job fiber. *)
+   lock of caravan (plan-m2 K4).
+
+   The rule: no critical section holds the lock across a sync, a world effect,
+   or a call into weft or into a Flow. Thus a critical section has only Hashtbl
+   operations, list operations, and field reads and writes. The connect, the
+   checks of an idle connection, the close of a flow and the clock reads occur
+   outside the lock. [Time.now] is a world effect.
+
+   In the simulator, all the virtual domains run on one OS thread, and a world
+   effect can switch the domain. Thus a lock across a world effect gives
+   [Sys_error] at the next lock of the same Mutex.
+
+   A [Fiber.Mutex] is not a fit: its [lock] is a cancellation point, and a
+   deferred release runs in a cancelled job fiber. *)
 type t =
   { config: Cfg.t
   ; connect: host:string -> port:int -> Flow.t

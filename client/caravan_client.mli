@@ -84,11 +84,12 @@ type t
 val make : ?config:Config.t -> Weft.Fiber.scope -> t
 (** [make ~config s] is a client in the scope [s]. It forks one daemon fiber in
     [s]. That fiber runs the scope of the client: the writers of request bodies
-    and the timer that closes old idle connections. {!close} ends it. If all the
-    other fibers of [s] end first, [s] cancels the daemon, and the client closes
-    as with {!close}: request bodies that still go stop with no grace. [make]
-    waits until the daemon starts, so it is a cancellation point. A client is
-    for one weft run only. Use {!run} if possible.
+    and the timer that closes old idle connections. {!close} ends it.
+
+    If all the other fibers of [s] end first, [s] cancels the daemon. Then the
+    client closes as with {!close}: request bodies that still go stop with no
+    grace. [make] waits until the daemon starts, so it is a cancellation point.
+    A client is for one weft run only. Use {!run} if possible.
 
     Make one client for a program, outside the handlers of a server. A program
     that runs a server and a client makes the two in one [Fiber.scope] inside
@@ -112,13 +113,16 @@ val run : ?config:Config.t -> (t -> 'a) -> 'a
 val close : t -> unit
 (** [close t] closes [t] at once: its connections close, and the writers of
     request bodies stop. A request body that still goes, for example after its
-    response ended, stops without an error to the caller, and the server gets a
-    truncated body. {!run} gives such bodies a grace time first. A request in
-    progress gets [Error Closed], [Error Truncated], [Error (Bad_response _)]
-    for a part of a head, or [Invalid_argument]. [close] does no sync, so a
-    cancelled fiber can call it. Call it from fiber code. A later {!request}
-    raises [Invalid_argument]. A cancelled caller gets [Weft.Fiber.Cancelled].
-*)
+    response ended, stops without an error to the caller. The server then gets a
+    truncated body. {!run} gives such bodies a grace time first.
+
+    A request in progress gets [Error Closed], [Error Truncated],
+    [Error (Bad_response _)] for a part of a head, or [Invalid_argument]. A
+    later {!request} raises [Invalid_argument]. A cancelled caller gets
+    [Weft.Fiber.Cancelled].
+
+    [close] does no sync, so a cancelled fiber can call it. Call it from fiber
+    code. *)
 
 val request : t -> Caravan.Request.t -> Caravan.Response.t
 (** [request t req] sends [req] and gives the response when its head comes:

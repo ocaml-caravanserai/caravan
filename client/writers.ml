@@ -58,9 +58,9 @@ let run_job j =
       ()
 
 (* The daemon runs the scope of the writers until [stopping]. A [Cancelled
-   Stopped] from that scope is the end of the daemon: the chain of the daemon is
-   not cancelled, so it would be a failure of [s]. A cancel of [s] is a close
-   too: the daemon then ends with that cancel, and [on_stop] runs. *)
+   Stopped] from that scope is the end of the daemon. The chain of the daemon is
+   not cancelled, so that exception would be a failure of [s]. A cancel of [s]
+   is a close too: the daemon then ends with that cancel, and [on_stop] runs. *)
 let make ?(on_stop = ignore) s =
   let ready = Ivar.create ()
   and stopping = Ivar.create ()

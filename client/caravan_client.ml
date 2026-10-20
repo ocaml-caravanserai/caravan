@@ -110,10 +110,10 @@ let idempotent m =
   List.exists (Method.equal m) Method.[GET; HEAD; PUT; DELETE; OPTIONS; TRACE]
 
 (* A closed client refuses a request. A cancel of the caller can close the
-   client at the same time: on a different domain, the daemon of the writers
-   calls [Pool.close], or a different fiber calls [close]. Then the caller gets
-   [Fiber.Cancelled], not the refusal. [Cancel.check] is a sync, thus it is
-   outside the lock of the pool. *)
+   client at the same time. For example, the daemon of the writers calls
+   [Pool.close] on a different domain, or a different fiber calls [close]. Then
+   the caller gets [Fiber.Cancelled], not the refusal. [Cancel.check] is a sync,
+   thus it is outside the lock of the pool. *)
 let checkout ?reuse t ~host ~port =
   match
     if Writers.is_stopping t.writers then Error.refuse_closed () ;
