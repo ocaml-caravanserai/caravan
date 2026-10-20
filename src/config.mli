@@ -53,10 +53,11 @@ type t =
             the [Clock.mono] range (about 292 years), the grace never ends. *)
   ; date_header: bool  (** Responses get a [Date] field. *)
   ; cancel_on_disconnect: bool
-        (** The server cancels a handler when its client closes the connection
-            before the response, after the server read the request body. A
-            client that only half-closes looks the same: set it to [false] to
-            serve such clients. *)
+        (** The server cancels a handler when its client closes the connection,
+            or when a read of the connection fails, before the response and
+            after the server read the request body. A client that only
+            half-closes looks the same as a close: set it to [false] to serve
+            such clients. *)
   ; on_error: exn -> Printexc.raw_backtrace -> unit
         (** The server calls it with the exceptions of handlers and response
             bodies, and with the errors of accept. Two domains can call it at
