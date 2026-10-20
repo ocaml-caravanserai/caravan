@@ -3,15 +3,8 @@
 
 type result = (unit, exn * Printexc.raw_backtrace) Stdlib.result
 
-(* A function that runs at the end of the job, or the result of the job. *)
-type job_state = Running | Then of (result -> unit) | Ended of result
-
-type job = private
-  { body: unit -> unit
-  ; result: result Weft.Ivar.t
-  ; handle: unit Weft.Promise.t option Atomic.t
-  ; self: Weft.Fiber.Id.t option Atomic.t
-  ; ended: job_state Atomic.t }
+(* A function that a fiber of the writers runs: the write of a request. *)
+type job
 
 (* The end of a job that the client cancelled. *)
 exception Job_cancelled
@@ -39,6 +32,9 @@ val start : t -> job -> unit
    Weft.Fiber.Cancelled in place of [Invalid_argument] if the caller is
    cancelled. @raise Invalid_argument after [stop] or [finish], or after the end
    of the scope of the writers. *)
+
+val result : job -> result Weft.event
+(* [result j] is ready with the result of [j] at its end. *)
 
 val is_started : job -> bool
 (* [is_started j] is [true] after [start t j] forked [j]. *)

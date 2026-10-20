@@ -166,7 +166,7 @@ let run (config : Cfg.t) writers (conn : Conn.t) ~on_release req =
           in
           let events =
             if !writer_seen then events
-            else wrap (Ivar.read job.result) (fun r -> `Writer r) :: events
+            else wrap (Writers.result job) (fun r -> `Writer r) :: events
           in
           match sync (choose events) with
           | `Readable ->
@@ -242,7 +242,7 @@ let run (config : Cfg.t) writers (conn : Conn.t) ~on_release req =
         let r =
           if not keep then Writers.await ~cancel:true job
           else
-            match sync (Ivar.read job.result) with
+            match sync (Writers.result job) with
             | r ->
                 r
             | exception (Fiber.Cancelled _ as e) ->

@@ -104,6 +104,8 @@ let start t j =
   | exception Fiber.Scope_closed ->
       refuse ()
 
+let result j = Ivar.read j.result
+
 let is_started j = Option.is_some (Atomic.get j.handle)
 
 (* A cancel before the fiber starts is not lost: the job then raises at its
