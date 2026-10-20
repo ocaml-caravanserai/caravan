@@ -1319,7 +1319,91 @@ let exchange_tests =
           equal string
             "Invalid_argument(\"Caravan_client: the client is closed\")"
             (error_text (fun () -> t.run (req "/"))) ;
-          equal (list bool) [false] (t.releases ()) ) ]
+          equal (list bool) [false] (t.releases ()) )
+    ; test "writers whose scope ended refuse a job" (fun () ->
+          (* The end of the scope cancels the daemon of the writers, and
+             [stopping] stays empty: the fork into the scope of the writers
+             gives Scope_closed. *)
+          Sim_support.run
+          @@ fun sim ->
+          Server_support.with_flows sim
+          @@ fun ~server:_ ~client ->
+          let writers = Fiber.scope (fun s -> Writers.make s) in
+          let conn = Conn.make ~host:"a" ~port:80 client
+          and releases = ref []
+          and closes = Atomic.make 0 in
+          let source =
+            Body.of_source ~length:3
+              ~close:(fun () -> Atomic.incr closes)
+              (fun _ _ _ -> 0)
+          in
+          equal string
+            "Invalid_argument(\"Caravan_client: the client is closed\")"
+            (error_text (fun () ->
+                 exchange writers conn releases
+                   (req ~meth:Method.POST ~body:source "/") ) ) ;
+          equal (list bool) [false] !releases ;
+          equal int 1 (Atomic.get closes) )
+    ; test "a job cancelled before its first step gives Job_cancelled"
+        (fun () ->
+          Sim_support.run
+          @@ fun _ ->
+          Fiber.scope
+          @@ fun s ->
+          let writers = Writers.make s in
+          let closes = Atomic.make 0 in
+          let j =
+            Writers.job (fun () ->
+                Fun.protect
+                  ~finally:(fun () -> Atomic.incr closes)
+                  (fun () -> Fiber.yield ()) )
+          in
+          (* No switch between the two calls: the job did not start. *)
+          Writers.start writers j ;
+          Writers.cancel j ;
+          ( match Writers.await ~cancel:false j with
+          | Error (Writers.Job_cancelled, _) ->
+              ()
+          | Ok () ->
+              fail "the job ended with Ok"
+          | Error (e, _) ->
+              fail (Printexc.to_string e) ) ;
+          equal int ~msg:"the body ran one time" 1 (Atomic.get closes) ;
+          Writers.stop writers ;
+          Writers.wait writers )
+    ; test "a deferred release after the close of the client closes the flow"
+        (fun () ->
+          with_conn
+          @@ fun t ->
+          let s =
+            serve t (fun r ->
+                ignore (read_head r) ;
+                respond t "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" )
+          in
+          let go = Ivar.create () in
+          (* The producer ignores the cancel until [go]. Its next write then
+             raises the cancel of its job. *)
+          let late =
+            Body.of_writer (fun w ->
+                Body.Writer.write_string w "abc" ;
+                Body.Writer.flush w ;
+                Fiber.shield (fun () -> wait go) ;
+                Body.Writer.write_string w "def" ;
+                Body.Writer.flush w )
+          in
+          (* The response ends first: the release waits for the producer. *)
+          equal string "ok"
+            (Body.to_string
+               (body (t.run (req ~meth:Method.POST ~body:late "/"))) ) ;
+          await s ;
+          equal (list bool) [] (t.releases ()) ;
+          let fds = Weft_sim.open_fds t.sim in
+          Writers.stop t.writers ;
+          fill go ;
+          check_settled t.sim ~msg:"released, not reusable" (fun () ->
+              t.releases () = [false] ) ;
+          equal int ~msg:"the client socket closed" (fds - 1)
+            (Weft_sim.open_fds t.sim) ) ]
 
 (* Resolver and connect *)
 
