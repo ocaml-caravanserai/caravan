@@ -1314,7 +1314,7 @@ let exchange_tests =
           equal string "part 1;part 2;part 3;part 4;"
             (Body.to_string (body resp)) ;
           await s )
-    ; test "a stopped writer supervisor refuses a job" (fun () ->
+    ; test "stopped writers refuse a job" (fun () ->
           with_conn
           @@ fun t ->
           Writers.stop t.writers ;
