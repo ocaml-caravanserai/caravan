@@ -11,7 +11,8 @@
   test_net
   test_server
   test_server_stateful
-  test_client)
+  test_client
+  test_websocket)
  (modules
   test_core
   test_tcp
@@ -22,11 +23,13 @@
   test_server
   test_server_stateful
   test_client
+  test_websocket
   memory_server
   wire)
  (libraries
   caravan
   caravan.client
+  caravan.websocket
   conformance_app
   server_support
   sim_support
