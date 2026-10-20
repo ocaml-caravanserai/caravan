@@ -71,9 +71,21 @@ val stop_on_signals : t -> unit
     Two signals in one commit count as the second signal. A third signal in that
     commit is lost.
 
+    Call it in a daemon fiber, one time for each world. It stops one server. It
+    returns only after the second signal: in a fiber that is not a daemon, the
+    scope stays open after a stop by the first signal. With two calls in one
+    world, each signal goes to one call only, and the [unwatch] of one call
+    makes the wait of the other call raise [Invalid_argument].
+
     The world must watch SIGINT and SIGTERM, for example
     [Weft_linux.run ~signals] or [Weft_sim.run ~signals]. If not, the wait
-    raises [Invalid_argument]. *)
+    raises [Invalid_argument].
+
+    @raise Weft.Net.Error
+      if the OS gives an error for a signal, for example [ENOMEM] of [signalfd].
+      An error of a wait comes before the next stop of [s]. An error of
+      [Weft.Signal.unwatch] comes after the abort. Then the world can watch the
+      signals, and a third signal does not get its default action. *)
 
 (**/**)
 
