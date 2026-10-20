@@ -321,13 +321,12 @@ let memory ?chunk ?(stall = false) ?(reset = false) ?(unwritable = false)
   in
   {flow; output}
 
-(* A fake client socket. As a socket of the OS, it stays readable after its
-   input until a read with no wait finds nothing. The client sends [parts]: the
-   first part at once, and the next part at each write of the engine. The empty
-   part is the end of the stream. With [~error:e], the first read with no wait
-   that finds no input raises [e], and then the stream ends. A read that waits
-   fails. [empty_reads ()] is the number of reads with no wait that found
-   nothing. *)
+(* A fake client socket. As a weft socket, it stays readable after its input
+   until a read with no wait finds nothing. The client sends [parts]: the first
+   part at once, and the next part at each write of the engine. The empty part
+   is the end of the stream. With [~error:e], the first read with no wait that
+   finds no input raises [e], and then the stream ends. A read that waits fails.
+   [empty_reads ()] is the number of reads with no wait that found nothing. *)
 type fake_socket =
   {socket: Flow.t; written: unit -> string; empty_reads: unit -> int}
 

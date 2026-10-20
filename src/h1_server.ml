@@ -410,8 +410,8 @@ let serve : Engine.t =
               loop ()
           | `Eof | (exception Flow.Closed) ->
               left ()
-          (* A different failure of the read: the connection cannot be used
-             either. *)
+          (* A different failure of the read: the engine cannot use the
+             connection either. *)
           | exception e when not (is_fatal e) ->
               report e ; left () )
       in
