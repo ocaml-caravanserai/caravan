@@ -141,7 +141,8 @@ val recv : t -> message
     If a cancel stops [recv] between two messages, the connection stays open. If
     the cancel stops it in the middle of a frame or a fragmented message, the
     connection closes with the code 1006. If the cancel comes after a Ping and
-    before its Pong goes, the peer gets no Pong.
+    before its Pong goes, the peer gets no Pong. If the cancel comes after the
+    Pong got the writer (see {!send}), the connection closes with the code 1006.
 
     @raise Closed
       when the peer closes the connection, or when it does not obey the
@@ -151,10 +152,14 @@ val recv : t -> message
 
 val send : t -> message -> unit
 (** [send c m] sends [m] in one frame. Many fibers can send on a connection at
-    the same time. If a cancel stops [send] while it waits for a different
-    [send], the connection stays open. If the cancel stops it after that wait,
-    the connection closes with the code 1006: each write of a TCP flow is a
-    cancellation point, also before the first byte of the frame.
+    the same time: one fiber at a time has the writer of the connection, and the
+    others wait for it.
+
+    If a cancel stops [send] before it gets the writer, the connection stays
+    open. The writer can go to [send] when a different [send] ends, before
+    [send] continues. A cancel after that point closes the connection with the
+    code 1006: each write of a TCP flow is a cancellation point, also before the
+    first byte of the frame.
 
     @raise Invalid_argument if [m] is a [Text] that is not valid UTF-8.
     @raise Closed if the connection is closed. *)
@@ -162,6 +167,10 @@ val send : t -> message -> unit
 val ping : t -> string -> unit
 (** [ping c data] sends a Ping with [data]. The peer sends a Pong with the same
     data, and {!recv} ignores the Pong.
+
+    If a cancel stops [ping] before it gets the writer, the connection stays
+    open. A cancel after that point closes the connection with the code 1006, as
+    for {!send}.
 
     @raise Invalid_argument if [data] has more than 125 bytes.
     @raise Closed if the connection is closed. *)
