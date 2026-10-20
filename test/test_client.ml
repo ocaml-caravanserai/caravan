@@ -1892,7 +1892,61 @@ let pool_tests =
           pool := Some (Pool.make ~connect Client_config.default) ;
           raises_match is_invalid_arg (fun () ->
               Pool.checkout (Option.get !pool) ~host:"a" ~port:80 ) ;
-          equal (list bool) [true] (List.map is_closed !flows) ) ]
+          equal (list bool) [true] (List.map is_closed !flows) )
+    ; test "race: checkout, release and reap on 4 domains" (fun () ->
+          (* 8 fibers on 4 domains use the pool at the same time. A sleep
+             between the checkout and the release lets the other fibers run. The
+             short idle timeout makes some connections stale and lets the reaper
+             close some. *)
+          let config =
+            { Client_config.default with
+              max_idle_per_host= 2
+            ; idle_timeout= Span.ms 3 }
+          in
+          Sim_support.race
+          @@ fun _ ->
+          let made = Atomic.make [] in
+          let rec add x =
+            let l = Atomic.get made in
+            if not (Atomic.compare_and_set made l (x :: l)) then add x
+          in
+          let connect ~host ~port:_ =
+            let f = fake () in
+            add (host, f) ;
+            f.flow
+          in
+          let pool = Pool.make ~connect config in
+          let worker i () =
+            for step = 1 to 20 do
+              let host = if (i + step) mod 2 = 0 then "a" else "b" in
+              let c, _ = Pool.checkout pool ~host ~port:80 in
+              Time.sleep Mono (Span.ms (((i * 7) + (step * 3)) mod 5)) ;
+              Pool.release pool c ~reusable:((i + step) mod 3 <> 0) ;
+              if step mod 5 = 0 then Pool.reap pool
+            done
+          in
+          Fiber.scope (fun s ->
+              List.iter await
+                (List.init 8 (fun i ->
+                     Sim_support.call ~name:"worker" s (worker i) ) ) ) ;
+          (* All connections went back: the open ones are idle. *)
+          List.iter
+            (fun host ->
+              let idle =
+                List.length
+                  (List.filter
+                     (fun (h, f) -> h = host && not (is_closed f))
+                     (Atomic.get made) )
+              in
+              is_true
+                ~msg:(Printf.sprintf "%d idle connections of %s" idle host)
+                (idle <= config.max_idle_per_host) )
+            ["a"; "b"] ;
+          Pool.close pool ;
+          List.iter
+            (fun (_, f) ->
+              equal int ~msg:"closes of a flow" 1 (Atomic.get f.closes) )
+            (Atomic.get made) ) ]
 
 (* The pool against a model: one host, the clock of the world and fake flows.
    Each program runs in its own run of the simulator in manual mode, and makes
