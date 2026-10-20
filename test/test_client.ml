@@ -3363,7 +3363,7 @@ let timed_tests =
           Sim_support.advance_to sim t1 ;
           ignore (Server_support.read_exactly server (64 * 1024)) ;
           equal string "Caravan_client.Error: write timeout"
-            (Sim_support.ends_at sim ~t0:t1 write_w c) )
+            (Sim_support.ends_at sim ~t0:t1 client_write c) )
     ; test "a wake by the end of the writer keeps the read deadline" (fun () ->
           (* The read of the body waits from t0. At t0 + 3 s the writer ends:
              the read wakes, and waits again with the same deadline. *)
@@ -3386,7 +3386,7 @@ let timed_tests =
           Sim_support.advance_to sim (t0 +: Span.s 3) ;
           fill gate ;
           equal string "2 bytes, then Caravan_client.Error: read timeout"
-            (Sim_support.ends_at sim ~t0 read_d c) )
+            (Sim_support.ends_at sim ~t0 client_read c) )
     ; test
         "a write error before the end of the request starts the response \
          deadline" (fun () ->
