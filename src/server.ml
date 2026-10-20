@@ -148,7 +148,12 @@ let grace (config : Config.t) ~conns ~abort () =
 (* The fiber of the server. The acceptor loop is the body of [conns] (plan-m2
    K21). Its [finally] fills [stop] at each end of the acceptor: a stop, a
    failure of the listener and a cancel of the scope of the server. A failure of
-   the listener goes to [wait] after the connections ended. *)
+   the listener goes to [wait] after the connections ended.
+
+   A cancel of the scope of the server also cancels [conns]. Then the fork of
+   the grace raises [Scope_closed], and the server fiber raises the cancel
+   again: weft makes it a cancel of [server]. A [Cancelled] of a different scope
+   from [L.accept] is a failure of the listener as each other exception is. *)
 let server_body config engine handler (module L : LISTENER) l ~slots ~stop
     ~abort ~count () =
   let failure = ref None in
@@ -165,8 +170,6 @@ let server_body config engine handler (module L : LISTENER) l ~slots ~stop
         with
       | () ->
           ()
-      | exception (Fiber.Cancelled _ as e) ->
-          Printexc.raise_with_backtrace e (Printexc.get_raw_backtrace ())
       | exception e ->
           failure := Some (e, Printexc.get_raw_backtrace ()) ) ;
       (* A cancel of the scope of the server after the acceptor ended: no grace
@@ -222,8 +225,10 @@ let abort t =
   shutdown t ;
   ignore (Ivar.try_fill t.abort ())
 
-(* A cancel of the scope of the server ends its fiber with [Promise.Cancelled]:
-   a stop too. A cancel of the caller raises [Fiber.Cancelled]. *)
+(* [Promise.Cancelled] comes only from a cancel of the scope of the server (or
+   of an outer scope): a stop too. A cancel of the caller raises
+   [Fiber.Cancelled]. A [Cancelled] of a different scope that the server fiber
+   raised is a failure, and [wait] raises it. *)
 let wait t =
   match Promise.await t.server with
   | () ->
