@@ -213,6 +213,18 @@ let handler req =
                   Response.string "child" )
             in
             Promise.cancel child ; Promise.await child )
+    | "/cancelled-scope" ->
+        (* The handler cancels a scope of its own. Its Cancelled is not a cancel
+           of the connection. *)
+        Fiber.scope (fun s ->
+            Fiber.cancel s (Failure "inner") ;
+            Fiber.yield () ) ;
+        Response.string "after the scope"
+    | "/ws-cancelled-scope" ->
+        Response.upgrade ~headers:upgrade_echo (fun _ ->
+            Fiber.scope (fun s ->
+                Fiber.cancel s (Failure "inner") ;
+                Fiber.yield () ) )
     | "/ended-scope" ->
         (* The handler forks into a scope that ended. *)
         let ended = Fiber.scope Fun.id in
@@ -2303,6 +2315,36 @@ let handler_error_tests =
             Internal Server Error
             [FIN]
             ! Weft__Sched.Scope_closed
+            |} )
+    ; test "a handler that raises the Cancelled of its own scope is reported"
+        (fun () ->
+          expect (show (get "/cancelled-scope"))
+          @@ __POS_OF__
+               {|
+            HTTP/1.1 500 Internal Server Error\r\n
+            Content-Type: text/plain; charset=utf-8\r\n
+            Content-Length: 22\r\n
+            Connection: close\r\n
+            \r\n
+            Internal Server Error
+            [FIN]
+            ! Weft__Sched.Cancelled(_)
+            |} )
+    ; test "an upgrade that raises the Cancelled of its own scope is reported"
+        (fun () ->
+          expect
+            (show
+               (get
+                  ~headers:[("Upgrade", "echo"); ("Connection", "Upgrade")]
+                  "/ws-cancelled-scope" ) )
+          @@ __POS_OF__
+               {|
+            HTTP/1.1 101 Switching Protocols\r\n
+            Upgrade: echo\r\n
+            Connection: Upgrade\r\n
+            \r\n
+
+            ! Weft__Sched.Cancelled(_)
             |} )
     ; test "a handler that fails after its connection is cancelled is reported"
         (fun () ->
