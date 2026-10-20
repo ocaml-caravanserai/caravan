@@ -86,31 +86,33 @@ let run ?(stopping = Weft.never) ?protocol ?max_message ?close_timeout
           Weft.sync stopping ;
           Connection.close ~code:1001 ~reason:"server shutdown" c )
     with Fiber.Scope_closed -> Cancel.check () ; raise Fiber.Scope_closed ) ;
-  (* If the stop started a closing handshake, [close] waits for its end and
-     sends no second Close frame. Thus the end of [f] does not stop the
-     handshake. *)
-  let finish ?code () = Connection.close ?code c in
   match f c with
   | () ->
-      finish ()
+      (* If the stop started a closing handshake, [close] waits for its end and
+         sends no second Close frame. Thus the end of [f] does not stop the
+         handshake. *)
+      Connection.close c
   | exception Closed _ when Connection.is_closing c ->
-      finish ()
-  | exception e -> (
+      Connection.close c
+  | exception e ->
       (* [Cancel.is_cancelled] raises inside: take the backtrace first. *)
       let bt = Printexc.get_raw_backtrace () in
-      match e with
+      ( match e with
       | Fiber.Cancelled _ when Cancel.is_cancelled () ->
           Printexc.raise_with_backtrace e bt
-      | Fiber.Cancelled _ ->
-          finish ~code:1011 () ;
-          Printexc.raise_with_backtrace
-            (Failure
-               "Caravan_websocket: the handler raised the Cancelled of a \
-                different scope" )
-            bt
-      | e ->
-          finish ~code:1011 () ;
-          Printexc.raise_with_backtrace e bt )
+      | _ ->
+          () ) ;
+      Connection.close ~code:1011 c ;
+      let e =
+        match e with
+        | Fiber.Cancelled _ ->
+            Failure
+              "Caravan_websocket: the handler raised the Cancelled of a \
+               different scope"
+        | e ->
+            e
+      in
+      Printexc.raise_with_backtrace e bt
 
 let accept ?(protocols = []) ?origin ?max_message ?close_timeout ?write_timeout
     ?read_timeout ?idle_timeout req f =
