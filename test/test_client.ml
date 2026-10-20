@@ -3185,27 +3185,28 @@ let ( +: ) = Sim_support.( +: )
 (* [d] minus 1 ns. *)
 let minus_ns d = Span.of_ns (Int64.pred (Span.to_ns d))
 
-(* The spans of the client in these tests. *)
-let connect_c = Span.s 3
+(* The spans of the client in these tests. Server_support has different spans,
+   with other names. *)
+let client_connect = Span.s 3
 
-let response_r = Span.s 5
+let client_response = Span.s 5
 
-let read_d = Span.s 7
+let client_read = Span.s 7
 
-let write_w = Span.s 11
+let client_write = Span.s 11
 
-let idle_i = Span.s 13
+let client_idle = Span.s 13
 
-let grace_g = Span.s 17
+let client_grace = Span.s 17
 
 let timed =
   { Client_config.default with
-    connect_timeout= connect_c
-  ; response_timeout= response_r
-  ; read_timeout= read_d
-  ; write_timeout= write_w
-  ; idle_timeout= idle_i
-  ; close_grace= grace_g }
+    connect_timeout= client_connect
+  ; response_timeout= client_response
+  ; read_timeout= client_read
+  ; write_timeout= client_write
+  ; idle_timeout= client_idle
+  ; close_grace= client_grace }
 
 (* [test ~sim ~server ~t0 c] with an exchange in a call: [exchange run] runs
    [run] on the client flow of [with_breakable], with the spans of [timed]. The
@@ -3246,7 +3247,7 @@ let timed_tests =
                     Connect.connect timed ~host:lookup_host ~port:80 ) )
           in
           equal string "Caravan_client.Error: connect timeout"
-            (Sim_support.ends_at sim ~t0 connect_c c) )
+            (Sim_support.ends_at sim ~t0 client_connect c) )
     ; test "a close grace that overflows the clock does not cancel the bodies"
         (fun () ->
           (* The grace is the largest span. After 1 s, the end of the grace is
@@ -3291,7 +3292,7 @@ let timed_tests =
           @@ fun ~sim ~server ~t0 c ->
           ignore (read_head (Buf_reader.of_flow server)) ;
           (* The deadline starts at the end of the request. *)
-          Sim_support.advance_to sim (t0 +: minus_ns response_r) ;
+          Sim_support.advance_to sim (t0 +: minus_ns client_response) ;
           Flow.write_string server
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" ;
           equal string "status 200" (await c) )
@@ -3302,7 +3303,7 @@ let timed_tests =
           @@ fun ~sim ~server ~t0 c ->
           ignore (read_head (Buf_reader.of_flow server)) ;
           equal string "Caravan_client.Error: response timeout"
-            (Sim_support.ends_at sim ~t0 response_r c) )
+            (Sim_support.ends_at sim ~t0 client_response c) )
     ; test "a body read that waits until the read timeout gives Timeout `Read"
         (fun () ->
           let releases = ref [] in
@@ -3320,11 +3321,11 @@ let timed_tests =
              time. *)
           Flow.write_string server
             "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab" ;
-          let t1 = t0 +: minus_ns read_d in
+          let t1 = t0 +: minus_ns client_read in
           Sim_support.advance_to sim t1 ;
           Flow.write_string server "c" ;
           equal string "2 bytes, then Caravan_client.Error: read timeout"
-            (Sim_support.ends_at sim ~t0:t1 read_d c) ;
+            (Sim_support.ends_at sim ~t0:t1 client_read c) ;
           (* The rest of the body did not come: the connection closes. *)
           equal (list bool) [false] !releases )
     ; test "a write that waits until the write timeout gives Timeout `Write"
@@ -3337,7 +3338,7 @@ let timed_tests =
           @@ fun ~sim ~server:_ ~t0 c ->
           (* The server never reads: the first write that waits starts at t0. *)
           equal string "Caravan_client.Error: write timeout"
-            (Sim_support.ends_at sim ~t0 write_w c) ;
+            (Sim_support.ends_at sim ~t0 client_write c) ;
           is_true ~msg:"the producer got the error" (is_set raised) )
     ; test "a second blocked write gets a new write timeout" (fun () ->
           (* Two writes of 100 KiB each. The window of the simulator is 64 KiB.
@@ -3405,7 +3406,7 @@ let timed_tests =
               (* The write of the head fails. The writer ends with the error
                  before [sent]: the reader stamps the end of the request. *)
               equal string "Caravan_client.Error: response timeout"
-                (Sim_support.ends_at sim ~t0 response_r c) ;
+                (Sim_support.ends_at sim ~t0 client_response c) ;
               is_true ~msg:"the write failed" (is_set failed) ;
               equal int 1 (Atomic.get closes) )
             [(Method.GET, 0); (Method.POST, 3)] )
@@ -3434,7 +3435,7 @@ let timed_tests =
                 fill returned )
           in
           wait returned ;
-          Sim_support.holds_from sim ~t0:!t_end grace_g ~what:"the cancel"
+          Sim_support.holds_from sim ~t0:!t_end client_grace ~what:"the cancel"
             (fun () -> is_set cancelled ) ;
           (* Only [late] can end the body: run returns after it. *)
           is_false ~msg:"run waits for the cancelled body"
@@ -3515,7 +3516,7 @@ let timed_tests =
           let t1 = t0 +: Span.s 5 in
           Sim_support.advance_to sim t1 ;
           fill gate ;
-          Sim_support.advance_to sim (t1 +: minus_ns response_r) ;
+          Sim_support.advance_to sim (t1 +: minus_ns client_response) ;
           Flow.write_string server
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n" ;
           equal string "status 200" (await c) )
@@ -3533,7 +3534,7 @@ let timed_tests =
               Flow.write_string server part )
             ["H"; "TTP/1.1 2"] ;
           equal string "Caravan_client.Error: response timeout"
-            (Sim_support.ends_at sim ~t0 response_r c) )
+            (Sim_support.ends_at sim ~t0 client_response c) )
     ; test "an idle connection that the server closed is not used" (fun () ->
           Sim_support.manual
           @@ fun sim ->
@@ -3559,8 +3560,9 @@ let timed_tests =
     ; test
         "the reaper closes an idle connection at the first tick after \
          idle_timeout" (fun () ->
-          (* [run] makes the reaper at t0. It ticks each half of [idle_i] (6.5
-             s). The release at t0 + 1 s is young at the tick of t0 + 13 s. *)
+          (* [run] makes the reaper at t0. It ticks each half of [client_idle]
+             (6.5 s). The release at t0 + 1 s is young at the tick of t0 + 13
+             s. *)
           Sim_support.manual
           @@ fun sim ->
           let eof = Ivar.create () in
