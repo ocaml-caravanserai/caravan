@@ -7,6 +7,8 @@ open Windtrap
 open Weft
 open Caravan
 module Buf_reader = Private.Buf_reader
+module Buf_writer = Private.Buf_writer
+module Frame = Caravan_websocket.Private.Frame
 
 let loopback = Server_support.loopback
 
@@ -91,6 +93,23 @@ let find_sub sub s =
     else at (i + 1)
   in
   at 0
+
+(* [read_head r] reads a response head of [r]: the status line and the fields,
+   with no change of case. *)
+let read_head r =
+  let status = Buf_reader.read_line r ~max:1000 in
+  let rec fields acc =
+    match Buf_reader.read_line r ~max:1000 with
+    | "" ->
+        List.rev acc
+    | line ->
+        let i = String.index line ':' in
+        let value =
+          String.trim (String.sub line (i + 1) (String.length line - i - 1))
+        in
+        fields ((String.lowercase_ascii (String.sub line 0 i), value) :: acc)
+  in
+  (status, fields [])
 
 (* 1. EADDRINUSE *)
 
@@ -438,6 +457,185 @@ let dates ~domains () =
       done ) ;
   is_none ~msg:"a wrong date" ~pp:Format.pp_print_string (Atomic.get wrong)
 
+(* 11. The HTTP/1.1 smoke test *)
+
+let mib = 1024 * 1024
+
+(* Not one byte value, so that a write from a wrong offset changes the bytes. *)
+let payload = String.init mib (fun i -> Char.chr (i mod 251))
+
+let keep_alive server =
+  let flow, r = Server_support.connect server in
+  Fun.protect ~finally:(fun () -> Flow.close flow)
+  @@ fun () ->
+  for _ = 1 to 2 do
+    Flow.write_string flow (get "/hello") ;
+    equal string ~msg:"a request on the kept-alive connection" {|200 "hello"|}
+      (read_response r)
+  done
+
+(* The echo of 1 MiB: a real socket gives partial writes and EAGAIN. With the
+   default buffers, loopback takes 1 MiB in one write. Thus the client socket
+   has a small send buffer, so that its writes are partial and wait. A receive
+   buffer below 64 KiB makes the echo take many seconds. The body goes in a
+   different fiber, because the server sends the echo while it reads. *)
+let echo server =
+  let sock = Net.connect (Server.local_addr server) in
+  Net.set_option sock Send_buffer 4096 ;
+  Net.set_option sock Recv_buffer 65536 ;
+  let flow = Tcp.flow sock in
+  let r = Buf_reader.of_flow flow in
+  Fun.protect ~finally:(fun () -> Flow.close flow)
+  @@ fun () ->
+  Fiber.scope (fun s ->
+      Fiber.fork s (fun () ->
+          Flow.write_string flow
+            (Printf.sprintf
+               "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s"
+               mib payload ) ) ;
+      let status, fields = read_head r in
+      equal string ~msg:"the status of the echo" "HTTP/1.1 200 OK" status ;
+      equal (option string) ~msg:"the length of the echo"
+        (Some (string_of_int mib))
+        (List.assoc_opt "content-length" fields) ;
+      let body = Server_support.read_buffered_exactly r mib in
+      is_true ~msg:"the echo is the payload" (String.equal body payload) )
+
+let tunnel server =
+  let up = Tcp.Listener.listen loopback in
+  Fun.protect ~finally:(fun () -> Tcp.Listener.close up)
+  @@ fun () ->
+  let authority =
+    match Tcp.Listener.addr up with
+    | Net.Tcp (host, port) ->
+        Printf.sprintf "%s:%d" host port
+    | Net.Unix _ ->
+        fail "the upstream has no port"
+  in
+  let flow, r = Server_support.connect server in
+  Fun.protect ~finally:(fun () -> Flow.close flow)
+  @@ fun () ->
+  Flow.write_string flow
+    (Printf.sprintf "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n" authority
+       authority ) ;
+  let sock, _ = Tcp.Listener.accept up in
+  let upstream = Tcp.flow sock in
+  Fun.protect ~finally:(fun () -> Flow.close upstream)
+  @@ fun () ->
+  let status, _ = read_head r in
+  equal string ~msg:"the status of CONNECT" "HTTP/1.1 200 OK" status ;
+  Flow.write_string flow "ping" ;
+  equal string ~msg:"to the upstream" "ping"
+    (Server_support.read_exactly upstream 4) ;
+  Flow.write_string upstream "pong" ;
+  equal string ~msg:"from the upstream" "pong"
+    (Server_support.read_buffered_exactly r 4) ;
+  Flow.shutdown_send flow ;
+  equal int ~msg:"the end of the stream at the upstream" 0 (read_one upstream) ;
+  Flow.shutdown_send upstream ;
+  is_true ~msg:"the end of the stream at the client" (Server_support.is_eof r)
+
+let fifty_clients server =
+  let one () =
+    let flow, r = Server_support.connect server in
+    Fun.protect ~finally:(fun () -> Flow.close flow)
+    @@ fun () ->
+    Flow.write_string flow (get ~conn:"close" "/hello") ;
+    read_response r
+  in
+  let responses =
+    Fiber.scope (fun s ->
+        List.map Promise.await (List.init 50 (fun _ -> Fiber.fork_promise s one)) )
+  in
+  equal (list string) ~msg:"the responses of 50 clients"
+    (List.init 50 (fun _ -> {|200 "hello" close|}))
+    responses
+
+let http_smoke ~domains () =
+  in_world ~domains
+  @@ fun () ->
+  Server_support.with_server (fun server ->
+      keep_alive server ; echo server ; tunnel server ; fifty_clients server )
+
+(* 12. The WebSocket and client smoke test *)
+
+let ws_handler req =
+  match Request.path_only req with
+  | "/ws" ->
+      Caravan_websocket.accept req (fun c ->
+          let rec loop () =
+            Caravan_websocket.(send c (recv c)) ;
+            loop ()
+          in
+          loop () )
+  | _ ->
+      Server_support.handler req
+
+(* The key and the answer of RFC 6455 section 1.3. *)
+let ws_key = "dGhlIHNhbXBsZSBub25jZQ=="
+
+let ws_accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+
+let websocket server =
+  let flow, r = Server_support.connect server in
+  Fun.protect ~finally:(fun () -> Flow.close flow)
+  @@ fun () ->
+  Flow.write_string flow
+    (Printf.sprintf
+       "GET /ws HTTP/1.1\r\n\
+        Host: x\r\n\
+        Upgrade: websocket\r\n\
+        Connection: Upgrade\r\n\
+        Sec-WebSocket-Key: %s\r\n\
+        Sec-WebSocket-Version: 13\r\n\
+        \r\n"
+       ws_key ) ;
+  let status, fields = read_head r in
+  equal string ~msg:"the status of the upgrade"
+    "HTTP/1.1 101 Switching Protocols" status ;
+  equal (option string) ~msg:"Sec-WebSocket-Accept" (Some ws_accept)
+    (List.assoc_opt "sec-websocket-accept" fields) ;
+  let w = Buf_writer.make (Flow.write flow) in
+  let send (frame : Frame.t) =
+    Frame.write ~mask:"\x12\x34\x56\x78" w frame ;
+    Buf_writer.flush w
+  in
+  let recv () = Frame.read r ~masked:false ~max:1000 in
+  send {fin= true; opcode= Text; payload= "hello"} ;
+  let echo = recv () in
+  is_true ~msg:"the echo is the Text frame" (echo.opcode = Text) ;
+  equal string ~msg:"the echo" "hello" echo.payload ;
+  send {fin= true; opcode= Close; payload= "\x03\xe8"} ;
+  let close = recv () in
+  is_true ~msg:"the reply is a Close frame" (close.opcode = Close) ;
+  equal string ~msg:"the code of the reply" "\x03\xe8" close.payload ;
+  is_true ~msg:"the end of the stream, not a reset" (Server_support.is_eof r)
+
+(* "localhost" can give ::1 first, and the server listens only on 127.0.0.1: the
+   client tries the next address (report-c3). *)
+let client server =
+  let port = port_of server in
+  Caravan_client.run (fun c ->
+      let resp = Caravan_client.get c (url ~host:"localhost" port "/hello") in
+      equal string ~msg:"the GET of localhost" "hello"
+        (Body.to_string (Caravan_client.body resp)) ;
+      let req =
+        Request.make
+          ~authority:(Printf.sprintf "127.0.0.1:%d" port)
+          ~body:(Body.of_string "data") Method.POST "/echo"
+      in
+      Caravan_client.with_response c req (fun resp ->
+          equal int ~msg:"the status of the POST" 200
+            (Status.code (Response.status resp)) ;
+          equal string ~msg:"the echo of the POST" "data"
+            (Body.to_string (Caravan_client.body resp)) ) )
+
+let websocket_and_client_smoke ~domains () =
+  in_world ~domains
+  @@ fun () ->
+  Server_support.with_server ~handler:ws_handler (fun server ->
+      websocket server ; client server )
+
 (* The suite *)
 
 let tests =
@@ -459,7 +657,11 @@ let tests =
   ; ( "8. N11: shutdown_send after a peer reset does nothing (ENOTCONN)"
     , shutdown_after_reset )
   ; ("9. the errnames of classify (71, 64, 112)", errnames)
-  ; ("10. Date on several domains", dates) ]
+  ; ("10. Date on several domains", dates)
+  ; ( "11. smoke: keep-alive, a 1 MiB echo, a CONNECT tunnel and 50 clients"
+    , http_smoke )
+  ; ( "12. smoke: a WebSocket echo and close, a client GET and POST"
+    , websocket_and_client_smoke ) ]
 
 let on ~domains name =
   group name (List.map (fun (n, t) -> test n (t ~domains)) tests)
