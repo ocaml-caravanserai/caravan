@@ -1685,6 +1685,11 @@ let server_handler req =
                 Fiber.fork_promise s (fun () -> Time.sleep Mono (Span.s 10))
               in
               Promise.cancel child ; Promise.await child ) )
+  | "/inner" ->
+      (* The Cancelled of a scope inside the handler is not a stop of the
+         server. *)
+      Ws.accept req (fun _ ->
+          Fiber.scope (fun s -> Fiber.cancel s Exit ; sync never) )
   | _ ->
       Caravan.Handler.not_found req
 
@@ -1820,6 +1825,25 @@ let server_tests =
             close 1011
             |} ;
           equal (list string) [Printexc.to_string Promise.Cancelled] errors )
+    ; test "a Fiber.Cancelled from a scope inside the handler closes with 1011"
+        (fun () ->
+          let s, errors = errors_of_session "/inner" in
+          expect s
+          @@ __POS_OF__
+               {|
+            HTTP/1.1 101 Switching Protocols
+            Upgrade: websocket
+            Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+            Connection: Upgrade
+            --
+            close 1011
+            |} ;
+          equal (list string)
+            [ Printexc.to_string
+                (Failure
+                   "Caravan_websocket: the handler raised the Cancelled of a \
+                    different scope" ) ]
+            errors )
     ; test
         "a Closed of a different connection closes with 1011, and the server \
          reports it" (fun () ->
@@ -1985,7 +2009,54 @@ let server_tests =
           sync (Ivar.read left) ;
           (* The cancel is not an error of the handler. *)
           Sim_support.cancel handler ;
-          was_cancelled handler ) ]
+          was_cancelled handler )
+    ; test "a handler that catches Cancelled and returns sends no Close frame"
+        (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          Server_support.with_flows sim
+          @@ fun ~server ~client:peer ->
+          in_scope
+          @@ fun s ->
+          let waits = Ivar.create () in
+          let handler =
+            call s (fun () ->
+                run_handler
+                  (fun _ ->
+                    Ivar.fill waits () ;
+                    try sync never with Fiber.Cancelled _ -> () )
+                  server )
+          in
+          sync (Ivar.read waits) ;
+          Sim_support.cancel handler ;
+          was_cancelled handler ;
+          (* The engine closes the flow after the handler. *)
+          Flow.close server ;
+          equal (list string) [] (frames (Server_support.read_all peer)) )
+    ; test "the context is cancelled before run starts" (fun () ->
+          let out = Buffer.create 16 and ran = ref false in
+          let result =
+            Sim_support.run (fun _ ->
+                Fiber.scope (fun inner ->
+                    Fiber.cancel inner Exit ;
+                    (* No sync comes before the call. *)
+                    match
+                      run_handler
+                        (fun c ->
+                          ran := true ;
+                          ignore (Ws.recv c) )
+                        (Flow.of_string "" out)
+                    with
+                    | () ->
+                        "returned"
+                    | exception Fiber.Cancelled Exit ->
+                        "the cancel of the caller"
+                    | exception e ->
+                        Printexc.to_string e ) )
+          in
+          equal string "the cancel of the caller" result ;
+          is_false ~msg:"the handler ran" !ran ;
+          equal (list string) [] (frames (Buffer.contents out)) ) ]
 
 (* The connection and exact time. The tests run in manual mode: only an advance
    moves the time. *)
