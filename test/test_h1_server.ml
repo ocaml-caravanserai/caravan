@@ -326,9 +326,13 @@ let memory ?chunk ?(stall = false) ?(reset = false) ?(unwritable = false)
    part at once, and the next part at each write of the engine. The empty part
    is the end of the stream. With [~error:e], the first read with no wait that
    finds no input raises [e], and then the stream ends. A read that waits fails.
-   [empty_reads ()] is the number of reads with no wait that found nothing. *)
+   [empty_reads ()] is the number of reads with no wait that found nothing.
+   [end_stream ()] ends the stream at once. *)
 type fake_socket =
-  {socket: Flow.t; written: unit -> string; empty_reads: unit -> int}
+  { socket: Flow.t
+  ; written: unit -> string
+  ; empty_reads: unit -> int
+  ; end_stream: unit -> unit }
 
 let fake_socket ?error parts =
   let input = Buffer.create 64 and pos = ref 0 in
@@ -340,6 +344,10 @@ let fake_socket ?error parts =
   let later =
     ref (match parts with [] -> [] | first :: rest -> send first ; rest)
   in
+  let wake_reader () =
+    Ivar.fill !wake () ;
+    wake := Ivar.create ()
+  in
   let send_next () =
     match !later with
     | [] ->
@@ -347,8 +355,7 @@ let fake_socket ?error parts =
     | part :: rest ->
         later := rest ;
         send part ;
-        Ivar.fill !wake () ;
-        wake := Ivar.create ()
+        wake_reader ()
   in
   let available () = Buffer.length input - !pos in
   let take buf off len =
@@ -396,7 +403,8 @@ let fake_socket ?error parts =
   in
   { socket
   ; written= (fun () -> Buffer.contents out)
-  ; empty_reads= (fun () -> !empty) }
+  ; empty_reads= (fun () -> !empty)
+  ; end_stream= (fun () -> send "" ; wake_reader ()) }
 
 (* [config_for config errors ~watch] is [config] with an [on_error] that adds
    each error to [errors]. *)
@@ -2505,6 +2513,50 @@ let handler_error_tests =
               equal (list string) ~msg:"errors" reported !errors ;
               if not !failed then
                 equal string ~msg:"no response" "" (m.output ()) ) )
+    ; test
+        "a handler that raises the Cancelled of its own scope after its client \
+         left is reported" (fun () ->
+          (* The client leaves while the handler waits. Then the handler fails
+             before the engine reads the end of the stream. [left] cancels the
+             exchange after the failure: it gets the Cancelled of the handler, a
+             failure (review R2-1 of round 2). *)
+          let c = fake_socket [get "/"] and errors = ref [] in
+          let config =
+            config_for
+              {Config.default with date_header= false}
+              errors ~watch:true
+          in
+          let started = Ivar.create () and go = Ivar.create () in
+          let failed = ref false in
+          let handler _ =
+            Ivar.fill started () ;
+            sync (Ivar.read go) ;
+            ( try
+                Fiber.scope (fun s ->
+                    Fiber.cancel s (Failure "inner") ;
+                    sync (always ()) )
+              with e ->
+                failed := not (Private.Cancel.is_cancelled ()) ;
+                raise e ) ;
+            Response.string "after the scope"
+          in
+          Sim_support.run (fun _ ->
+              Fiber.scope (fun s ->
+                  let e = engine ~handler s (ctx config) c.socket in
+                  sync (Ivar.read started) ;
+                  (* The engine waits in its watch after these yields. *)
+                  for _ = 1 to 5 do
+                    Fiber.yield ()
+                  done ;
+                  (* The order of the two fills is important. With this order,
+                     the handler fails, then the engine reads the end of the
+                     stream. With the other order, the cancel comes first. *)
+                  c.end_stream () ;
+                  Ivar.fill go () ;
+                  Sim_support.await e ) ) ;
+          is_true ~msg:"the handler failed" !failed ;
+          equal (list string) ~msg:"errors" ["Weft__Sched.Cancelled(_)"] !errors ;
+          equal string ~msg:"no response" "" (c.written ()) )
     ; test "a read error while the handler runs is reported, and cancels it"
         (fun () ->
           (* After the request, the read with no wait of the watch raises a
