@@ -2511,6 +2511,29 @@ let handler_error_tests =
               equal (list string) ~msg:"errors" reported !errors ;
               if not !failed then
                 equal string ~msg:"no response" "" (m.output ()) ) )
+    ; test "a read error while the handler runs is reported, and cancels it"
+        (fun () ->
+          (* After the request, the read with no wait of the watch raises a
+             network error that is not a close (review C2A-1). The engine cannot
+             use the connection: it ends at once. *)
+          let error = Net.Error (Net.Other "ETIMEDOUT", "read") in
+          let c = fake_socket ~error [get "/hold"] and errors = ref [] in
+          let config =
+            config_for
+              {Config.default with date_header= false}
+              errors ~watch:true
+          in
+          slow_outcome := "" ;
+          let waited =
+            Sim_support.run (fun _ ->
+                let t0 = Time.now Mono in
+                Private.H1_server.serve (ctx config) c.socket handler ;
+                Span.to_ns (Time.diff Mono (Time.now Mono) t0) )
+          in
+          equal int64 ~msg:"the wait of the engine" 0L waited ;
+          equal string ~msg:"no response" "" (c.written ()) ;
+          equal (list string) ~msg:"errors" [Printexc.to_string error] !errors ;
+          equal string ~msg:"the handler" "[handler cancelled]" !slow_outcome )
     ; test "a handler that fails after its connection is cancelled is reported"
         (fun () ->
           (* The cancel comes when the handler waits, and the client does not
