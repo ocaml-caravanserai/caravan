@@ -773,13 +773,12 @@ let utf8_tests =
             |} )
     ]
 
-(* A flow in memory that reads with [read]. It drops the writes, and it ignores
-   the deadlines and the timeouts. *)
-let memory_flow read =
+(* A flow in memory that reads with [read] and writes with [write]. The default
+   [write] drops the bytes. The flow ignores the deadlines and the timeouts. *)
+let memory_flow ?(write = fun _ _ _ -> ()) read =
   Caravan.Flow.make ~read
     ~read_now:(fun b o l -> Some (read b o l))
-    ~write:(fun _ _ _ -> ())
-    ~readable:(always ()) ~shutdown_send:ignore ~close:ignore
+    ~write ~readable:(always ()) ~shutdown_send:ignore ~close:ignore
     ~set_read_deadline:ignore ~set_write_deadline:ignore ()
 
 let connection_tests =
@@ -2193,11 +2192,7 @@ let time_tests =
           in
           let out = Buffer.create 16 in
           let flow =
-            Flow.make ~read
-              ~read_now:(fun b o l -> Some (read b o l))
-              ~write:(fun b o l -> Buffer.add_subbytes out b o l)
-              ~readable:(always ()) ~shutdown_send:ignore ~close:ignore
-              ~set_read_deadline:ignore ~set_write_deadline:ignore ()
+            memory_flow ~write:(fun b o l -> Buffer.add_subbytes out b o l) read
           in
           Sim_support.run ~guard:(Span.s 60) (fun _ ->
               Ws.close (Ws.Private.of_flow ~close_timeout:ws_close flow) ) ;
