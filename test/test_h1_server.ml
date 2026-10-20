@@ -514,16 +514,8 @@ let connection_tests =
         |} )
     ; test "a connection with TLS gives the https scheme" (fun () ->
           let m = memory (get "/info") in
-          let conn =
-            Conn_info.make ~id:7
-              ~peer:(Net.Tcp ("127.0.0.1", 50000))
-              ~local:(Net.Tcp ("127.0.0.1", 8443))
-              ~scheme:`Https ()
-          in
           let ctx =
-            { Engine.config= {Config.default with date_header= false}
-            ; conn
-            ; is_stopping= (fun () -> false) }
+            ctx ~scheme:`Https {Config.default with date_header= false}
           in
           Sim_support.run (fun _ -> Private.H1_server.serve ctx m.flow handler) ;
           expect (show_crlf (m.output ()))
@@ -533,7 +525,7 @@ let connection_tests =
         Content-Type: text/plain; charset=utf-8\r\n
         Content-Length: 71\r\n
         \r\n
-        GET https a.example /info HTTP/1.1 #7 127.0.0.1:50000 -> 127.0.0.1:8443
+        GET https a.example /info HTTP/1.1 #7 127.0.0.1:50000 -> 127.0.0.1:8080
         |} )
     ; test "HTTP/1.0 closes unless kept alive" (fun () ->
           expect
@@ -2368,38 +2360,26 @@ let handler_error_tests =
           expect (show ~cancel_on:(fun () -> Ivar.read !holding) (get "/hold"))
           @@ __POS_OF__ {| [handler cancelled] |} )
     ; test "a cancel of an upgraded connection reports no error" (fun () ->
-          let started = Ivar.create () and errors = ref [] in
+          let started = Ivar.create () in
           let handler _ =
             Response.upgrade ~headers:upgrade_echo (fun _ ->
                 Ivar.fill started () ;
                 Time.sleep Mono (Span.s 10) )
           in
-          let m =
-            memory
-              (get
-                 ~headers:[("Upgrade", "echo"); ("Connection", "Upgrade")]
-                 "/" )
-          in
-          let ctx =
-            ctx
-              (config_for
-                 {Config.default with date_header= false}
-                 errors ~watch:false )
-          in
-          Sim_support.run (fun _ ->
-              Fiber.scope (fun s ->
-                  let c =
-                    Sim_support.call ~name:"engine" s (fun () ->
-                        Private.H1_server.serve ctx m.flow handler )
-                  in
-                  sync (Ivar.read started) ;
-                  Sim_support.cancel c ;
-                  match Sim_support.await c with
-                  | () | (exception Promise.Cancelled) ->
-                      ()
-                  | exception e ->
-                      errors := Printexc.to_string e :: !errors ) ) ;
-          equal (list string) ~msg:"errors" [] !errors ) ]
+          expect
+            (show ~handler
+               ~cancel_on:(fun () -> Ivar.read started)
+               (get
+                  ~headers:[("Upgrade", "echo"); ("Connection", "Upgrade")]
+                  "/" ) )
+          @@ __POS_OF__
+               {|
+            HTTP/1.1 101 Switching Protocols\r\n
+            Upgrade: echo\r\n
+            Connection: Upgrade\r\n
+            \r\n
+            |} )
+    ]
 
 (* The engine on a Tcp flow: the deadlines and the timeouts of each phase
    (plan-m2 K20 item 3), and a failed body. H is the header timeout, R is the
@@ -2441,10 +2421,7 @@ let tcp_tests =
     let errors = ref [] in
     let ctx = ctx (config_for config errors ~watch:true) in
     Fiber.scope (fun s ->
-        let c =
-          Sim_support.call ~name:"engine" s (fun () ->
-              Private.H1_server.serve ctx server handler )
-        in
+        let c = engine ~handler s ctx server in
         f s client c ; Flow.close client ; Sim_support.await c ) ;
     equal (list string) ~msg:"errors" [] !errors
   in
