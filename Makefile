@@ -39,7 +39,7 @@ mutate:
 
 coverage:
 	find _build -name '*.coverage' -delete
-	TEST_DOMAINS=1 dune runtest --force --instrument-with ppx_windtrap.coverage
+	dune runtest --force --instrument-with ppx_windtrap.coverage
 	dune exec windtrap -- coverage
 
 # The Autobahn WebSocket test suite, in a container: podman by default,
