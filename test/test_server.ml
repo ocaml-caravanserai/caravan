@@ -469,8 +469,8 @@ let signal_run f =
   Weft_sim.run ~auto:false ~signals:[Signal.SIGINT; Signal.SIGTERM] f
 
 (* Filled by the handlers: [started] at the start, [stopping] when the server
-   starts to stop, [deaf] when the server cancels /deaf. A test makes new Ivars
-   before it starts. *)
+   starts to stop, [cancelled] when the server cancels /stuck or /deaf. A test
+   makes new Ivars before it starts. *)
 type signal_marks =
   {started: unit Ivar.t; stopping: unit Ivar.t; cancelled: unit Ivar.t}
 
