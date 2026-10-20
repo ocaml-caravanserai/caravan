@@ -1382,7 +1382,7 @@ let forbidden_words =
     (fun m ->
       List.concat_map
         (fun use -> [use ^ m; use ^ "Stdlib." ^ m])
-        ["= "; "open "; "open! "] )
+        ["= "; "open "; "open! "; "include "] )
     modules
   @ ["read_line"; "read_int"; "read_float"]
 
@@ -1455,7 +1455,7 @@ let source_tests =
           expect
             (show_hits
                (hits
-                  "let n = Unix.read fd buf 0 1\n\
+                  "Unix.read fd buf 0 1\n\
                    let () = print_string \"x\"\n\
                    let m = Fiber.Mutex.create ()\n\
                    let s = Mutex.create ()\n\
@@ -1478,7 +1478,8 @@ let source_tests =
                    let p = Private.Process.x\n\
                    module P = Private\n\
                    let c = Private.Cancel.check\n\
-                   module F = Fiber.Mutex\n" ) )
+                   module F = Fiber.Mutex\n\
+                   include Unix" ) )
           @@ __POS_OF__
                {|
             1 Unix.
@@ -1498,6 +1499,7 @@ let source_tests =
             20 Private.Job
             21 Private.Process
             22 = Private
+            25 include Unix
             |} )
     ; test "the libraries use only weft for the time, the I/O and the domains"
         (fun () ->
