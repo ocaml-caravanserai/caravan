@@ -321,6 +321,82 @@ let memory ?chunk ?(stall = false) ?(reset = false) ?(unwritable = false)
   in
   {flow; output}
 
+(* A fake client socket. As a socket of the OS, it stays readable after its
+   input until a read with no wait finds nothing. The client sends [parts]: the
+   first part at once, and the next part at each write of the engine. The empty
+   part is the end of the stream. With [~error:e], the first read with no wait
+   that finds no input raises [e]. A read that waits fails. [empty_reads ()] is
+   the number of reads with no wait that found nothing. *)
+type fake_socket =
+  {socket: Flow.t; written: unit -> string; empty_reads: unit -> int}
+
+let fake_socket ?error parts =
+  let input = Buffer.create 64 and pos = ref 0 in
+  let eof = ref false and stale = ref false and empty = ref 0 in
+  let error = ref error and wake = ref (Ivar.create ()) in
+  let send part =
+    if part = "" then eof := true else Buffer.add_string input part
+  in
+  let later =
+    ref (match parts with [] -> [] | first :: rest -> send first ; rest)
+  in
+  let send_next () =
+    match !later with
+    | [] ->
+        ()
+    | part :: rest ->
+        later := rest ;
+        send part ;
+        Ivar.fill !wake () ;
+        wake := Ivar.create ()
+  in
+  let available () = Buffer.length input - !pos in
+  let take buf off len =
+    let n = Int.min len (available ()) in
+    Buffer.blit input !pos buf off n ;
+    pos := !pos + n ;
+    stale := true ;
+    n
+  in
+  let read_now buf off len =
+    if available () > 0 then Some (take buf off len)
+    else
+      match !error with
+      | Some e ->
+          error := None ;
+          raise e
+      | None ->
+          if !eof then Some 0
+          else (
+            incr empty ;
+            stale := false ;
+            None )
+  in
+  let read buf off len =
+    if available () > 0 then take buf off len
+    else if !eof then 0
+    else failwith "a read that waits"
+  in
+  let readable =
+    guard (fun () ->
+        if available () > 0 || !eof || !stale || Option.is_some !error then
+          always ()
+        else Ivar.read !wake )
+  in
+  let out = Buffer.create 256 in
+  let write buf off len =
+    Buffer.add_subbytes out buf off len ;
+    send_next ()
+  in
+  let socket =
+    Flow.make ~read ~read_now ~write ~readable
+      ~shutdown_send:(fun () -> Buffer.add_string out "[FIN]")
+      ~close:ignore ~set_read_deadline:ignore ~set_write_deadline:ignore ()
+  in
+  { socket
+  ; written= (fun () -> Buffer.contents out)
+  ; empty_reads= (fun () -> !empty) }
+
 (* [config_for config errors ~watch] is [config] with an [on_error] that adds
    each error to [errors]. *)
 let config_for config errors ~watch =
@@ -2079,6 +2155,38 @@ let disconnect_tests =
         (fun () ->
           expect (show ~watch:true (post "/read-hold" "hello"))
           @@ __POS_OF__ {| [handler cancelled] |} )
+    ; test "race: on one domain, a fast handler costs no read with no data"
+        (fun () ->
+          (* Two keep-alive requests, each after the response to the one before.
+             After a request the socket stays readable with no data. A handler
+             that ends at once, also with a failure, gives its response before
+             the engine watches the connection (review P1). If the engine
+             watches, weft can select the stale readiness. *)
+          let expected =
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             Content-Length: 5\r\n\
+             \r\n\
+             helloHTTP/1.1 500 Internal Server Error\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\
+             Content-Length: 22\r\n\
+             Connection: close\r\n\
+             \r\n\
+             Internal Server Error\n\
+             [FIN]"
+          in
+          Sim_support.race ~domains:1 (fun _ ->
+              let c = fake_socket [get "/"; get "/fail"; ""]
+              and errors = ref [] in
+              let config =
+                config_for
+                  {Config.default with date_header= false}
+                  errors ~watch:true
+              in
+              Private.H1_server.serve (ctx config) c.socket handler ;
+              equal (list string) ~msg:"errors" ["Failure(\"boom\")"] !errors ;
+              equal int ~msg:"reads with no data" 0 (c.empty_reads ()) ;
+              equal string ~msg:"the responses" expected (c.written ()) ) )
     ; test "a wakeup without input while the handler runs is not a disconnect"
         (fun () ->
           (* Once the request is read the client is quiet: the flow is readable

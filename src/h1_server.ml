@@ -252,15 +252,24 @@ let serve : Engine.t =
         ?authority:target.authority ~headers:head.headers
         ~body:(H1_body.body body) ~conn:ctx.conn head.meth target.path
     in
-    match
-      Fiber.fork_promise ~name:"caravan.exchange" s (fun () -> handler req)
-    with
+    (* [ended] is [true] after the end of the handler, also when it raises. *)
+    let ended = Atomic.make false in
+    let run_handler () =
+      match handler req with
+      | response ->
+          Atomic.set ended true ; response
+      | exception e ->
+          let bt = Printexc.get_raw_backtrace () in
+          Atomic.set ended true ;
+          Printexc.raise_with_backtrace e bt
+    in
+    match Fiber.fork_promise ~name:"caravan.exchange" s run_handler with
     | exception Fiber.Scope_closed ->
         (* The scope of the connection is open, so only a cancel of an outer
            scope gives it. The connection ends (plan-m2 K23). *)
         `Close
     | p -> (
-      match await p body with
+      match await p body ~ended with
       (* Only a failure of the body of the request is the fault of the client.
          The same exceptions from the other flows of the handler, an upstream,
          are errors. *)
@@ -365,7 +374,7 @@ let serve : Engine.t =
      the handler read the request body, because the handler reads the body until
      then. Bytes that come are a pipelined request: the engine keeps them for
      later. *)
-  and await p body =
+  and await p body ~ended =
     let response () = wrap (Promise.ready p) (fun r -> `Response r) in
     let read = wrap (H1_body.completed body) (fun () -> `Read) in
     (* A wake can find nothing to read, as in [wait_for_input]. *)
@@ -406,7 +415,12 @@ let serve : Engine.t =
       | `Read when Buf_reader.buffered r > 0 ->
           `Response (Promise.await p)
       | `Read ->
-          watch ()
+          (* After the read of a request, the readiness of the flow is stale.
+             Thus the first watch reads no data. On one domain, the exchange
+             runs in this yield. A handler that ends at once then gives its
+             response with no watch (review P1). *)
+          Fiber.yield () ;
+          if Atomic.get ended then `Response (Promise.await p) else watch ()
   (* Gives the connection to [f], with the bytes that came first. The new
      protocol sets its own deadlines and timeouts. *)
   and switch f =
