@@ -65,17 +65,38 @@ type t =
   ; releases: unit -> bool list
   ; writers: Writers.t }
 
-(* [conn_in sim f] gives [f] a connection of a socket pair of [sim], and a scope
-   with the writers of the client. At the end, the writers stop. *)
-let conn_in sim f =
-  Server_support.with_flows sim
-  @@ fun ~server ~client ->
+(* [with_client_flow sim f] gives [f ~scope ~server ~writers ~conn ~taken] a
+   client connection [conn] over a socket pair of [sim], and a scope with the
+   writers of the client. [write real] replaces the write of the client flow:
+   [real] is the flow of the socket. [on_write_timeout] gets each write timeout
+   that the client sets. [taken] counts the bytes that the client took. At the
+   end, the writers stop, and the two flows close. *)
+let with_client_flow ?write ?on_write_timeout sim f =
+  Sim_support.with_pair sim
+  @@ fun a b ->
+  let real = Tcp.flow a and server = Tcp.flow b in
+  let counted =
+    Server_support.counted
+      ?write:(Option.map (fun w -> w real) write)
+      ?on_write_timeout real
+  in
+  let client = counted.flow in
   Fiber.scope
   @@ fun scope ->
   let writers = Writers.make scope in
-  Fun.protect ~finally:(fun () -> Writers.stop writers ; Writers.wait writers)
+  Fun.protect ~finally:(fun () ->
+      Writers.stop writers ;
+      Writers.wait writers ;
+      Flow.close server ;
+      Flow.close client )
   @@ fun () ->
-  let conn = Conn.make ~host:"a.example" ~port:80 client in
+  let conn = Conn.make ~host:"a" ~port:80 client in
+  f ~scope ~server ~writers ~conn ~taken:counted.read_bytes
+
+(* [conn_in sim f] gives [f] a connection of [with_client_flow]. *)
+let conn_in sim f =
+  with_client_flow sim
+  @@ fun ~scope ~server ~writers ~conn ~taken:_ ->
   let releases = ref [] in
   let on_release (c : Conn.t) ~reusable =
     releases := reusable :: !releases ;
@@ -133,25 +154,13 @@ let endless raised =
    client sets, and [on_release] each release of the connection. *)
 let with_breakable ?on_write_timeout ?(on_release = fun _ ~reusable:_ -> ())
     ?(failed = Ivar.create ()) error sim f =
-  Sim_support.with_pair sim
-  @@ fun a b ->
-  let real = Tcp.flow a and server = Tcp.flow b in
   let broken = Atomic.make false in
-  let write buf off len =
+  let write real buf off len =
     if Atomic.get broken then (fill failed ; raise error)
     else Flow.write real buf off len
   in
-  let client = (Server_support.counted ~write ?on_write_timeout real).flow in
-  Fiber.scope
-  @@ fun scope ->
-  let writers = Writers.make scope in
-  Fun.protect ~finally:(fun () ->
-      Writers.stop writers ;
-      Writers.wait writers ;
-      Flow.close server ;
-      Flow.close client )
-  @@ fun () ->
-  let conn = Conn.make ~host:"a" ~port:80 client in
+  with_client_flow ~write ?on_write_timeout sim
+  @@ fun ~scope ~server ~writers ~conn ~taken:_ ->
   let run config r = Exchange.run config writers conn ~on_release r in
   f ~scope ~server ~run ~break:(fun () -> Atomic.set broken true) ~failed
 
