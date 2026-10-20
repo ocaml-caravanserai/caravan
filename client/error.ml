@@ -37,30 +37,18 @@ let () =
 
 let fail e = raise (Error e)
 
-(* The text of an error of a socket or of a lookup, as strerror(3) gives it for
-   the errno of the error. *)
+(* The text of an error of a connect or of a lookup. A refusal and a reset have
+   the text of strerror(3), as with affect. [No_resources] and [Other] have the
+   name of the errno that weft gives, for example EMFILE or ETIMEDOUT. A connect
+   and a lookup give no other error. *)
 let net_text : Weft.Net.error -> string = function
-  | Would_block ->
-      "Resource temporarily unavailable"
-  | Bad_fd ->
-      "Bad file descriptor"
   | Refused ->
       "Connection refused"
-  | Reset ->
+  | (Reset [@mutate off "the simulator gives no reset to a connect"]) ->
       "Connection reset by peer"
-  | Broken_pipe ->
-      "Broken pipe"
-  | In_use ->
-      "Address already in use"
-  | No_entry ->
-      "No such file or directory"
-  | Exists ->
-      "File exists"
-  | Not_dir ->
-      "Not a directory"
-  | Is_dir ->
-      "Is a directory"
-  | Not_empty ->
-      "Directory not empty"
-  | No_resources s | Other s ->
+  | No_resources s ->
+      "no resources (" ^ s ^ ")"
+  | Other s ->
       s
+  | (_ [@mutate off "a connect and a lookup give no other error"]) ->
+      "error"

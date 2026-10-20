@@ -243,7 +243,6 @@ module Private = struct
   module Resolver = Resolver
   module Connect = Connect
   module Pool = Pool
-  module Error = Error
 
   let parse_url = parse_url
 

@@ -206,7 +206,6 @@ module Private : sig
   module Resolver = Resolver
   module Connect = Connect
   module Pool = Pool
-  module Error = Error
 
   val parse_url : string -> string * string
 
