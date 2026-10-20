@@ -2572,8 +2572,8 @@ let handler_error_tests =
 (* The engine on a Tcp flow: the deadlines and the timeouts of each phase
    (plan-m2 K20 item 3), and a failed body. H is the header timeout, R is the
    read timeout, I is the idle timeout, W is the write timeout and L is the
-   linger timeout. H is the span of Server_support. R, I, W and L are not: H and
-   R are less than I. *)
+   linger timeout. H is Server_support.header_h. The test sets R, I, W and L, so
+   that H and R are less than I. *)
 let tcp_tests =
   let read_r = Span.s 4 and write_w = Span.s 6 and linger_l = Span.s 7 in
   let config =
