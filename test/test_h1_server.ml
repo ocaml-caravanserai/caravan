@@ -2337,7 +2337,9 @@ let race_tests =
              the request and lingers, or it closes with no read. *)
           let input = get "/" in
           let paths = ref [] in
-          Sim_support.race (fun _ ->
+          (* The check of the two paths needs more than one seed. Thus the seed
+             count is fixed, also when CARAVAN_RACE_SEEDS has a value. *)
+          Sim_support.race ~seeds:100 (fun _ ->
               let m = memory input and errors = ref [] in
               let checks = ref 0 in
               (* [false] at the first check, before the wait. *)
