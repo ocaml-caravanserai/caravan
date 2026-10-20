@@ -363,19 +363,27 @@ let accept_loop_tests =
                 ~msg:(Printf.sprintf "max_connections %d: listener closed" n)
                 is_refused (fun () -> Tcp.connect (Tcp.Listener.addr l) ) )
             [-1; 0] )
-    ; test "a shutdown closes the listener" (fun () ->
+    ; test "a cancel of the scope of the server closes the listener" (fun () ->
           Sim_support.run
           @@ fun _ ->
           let l = Tcp.Listener.listen loopback in
+          let started = Ivar.create () in
           Fiber.scope
-          @@ fun sw ->
-          let server =
-            Server.start_with ~config ~engine:fake sw
-              (module Tcp.Listener)
-              l handler
+          @@ fun s ->
+          (* No shutdown: only the cancel stops the server. *)
+          let caller =
+            Sim_support.call ~name:"caller" s (fun () ->
+                Fiber.scope (fun sw ->
+                    let server =
+                      Server.start_with ~config ~engine:fake sw
+                        (module Tcp.Listener)
+                        l handler
+                    in
+                    Ivar.fill started () ; Server.wait server ) )
           in
-          Server.shutdown server ;
-          Server.wait server ;
+          sync (Ivar.read started) ;
+          Sim_support.cancel caller ;
+          raises Promise.Cancelled (fun () -> Sim_support.await caller) ;
           raises_match ~msg:"listener closed" is_bad_fd (fun () ->
               Tcp.Listener.accept l ) ) ]
 
