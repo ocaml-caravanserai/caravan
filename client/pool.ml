@@ -36,12 +36,10 @@ let make ?connect config =
   ; in_use= Hashtbl.create 8
   ; closed= false }
 
-let refuse () = invalid_arg "Caravan_client: the client is closed"
-
 (* The newest idle connection of [key], now in use. *)
 let take t key =
   Mutex.protect t.lock (fun () ->
-      if t.closed then refuse () ;
+      if t.closed then Error.refuse_closed () ;
       match Hashtbl.find_opt t.idle key with
       | Some (c :: rest) ->
           if rest = [] then Hashtbl.remove t.idle key
@@ -80,7 +78,9 @@ let is_closed t = Mutex.protect t.lock (fun () -> t.closed)
 let rec checkout ?(reuse = true) t ~host ~port =
   let key = (String.lowercase_ascii host, port) in
   match
-    if reuse then take t key else if is_closed t then refuse () else None
+    if reuse then take t key
+    else if is_closed t then Error.refuse_closed ()
+    else None
   with
   | Some c when stale t c ->
       discard t c ;
@@ -96,7 +96,7 @@ let rec checkout ?(reuse = true) t ~host ~port =
               Hashtbl.replace t.in_use c.id c ;
               true ) )
       in
-      if added then (c, `New) else (Flow.close c.flow ; refuse ())
+      if added then (c, `New) else (Flow.close c.flow ; Error.refuse_closed ())
 
 let release t (c : Conn.t) ~reusable =
   let now = Time.now Mono in

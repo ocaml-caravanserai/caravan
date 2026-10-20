@@ -86,15 +86,15 @@ let scope t = t.scope
 
 (* A cancelled caller gets [Fiber.Cancelled], not the refusal: the same cancel
    can close the client at the same time in a different fiber. *)
-let refuse () =
-  Cancel.check () ;
-  invalid_arg "Caravan_client: the client is closed"
+let refuse () = Cancel.check () ; Error.refuse_closed ()
+
+let is_stopping t = Option.is_some (Ivar.peek t.stopping)
 
 (* After the body of the scope returns, a fork still works until the last member
    ends. Thus [stopping] comes first. A start at the same time as [finish] can
    still get a job, and the scope waits for it. *)
 let start t j =
-  if Option.is_some (Ivar.peek t.stopping) then refuse () ;
+  if is_stopping t then refuse () ;
   match
     Fiber.fork_promise ~name:"caravan-client-writer" t.scope (fun () ->
         run_job j )
@@ -124,8 +124,6 @@ let finish t ~grace =
   ignore (Ivar.try_fill t.stopping ()) ;
   try sync (choose [Ivar.read t.finished; Time.after Mono grace])
   with Fiber.Cancelled _ -> ()
-
-let is_stopping t = Option.is_some (Ivar.peek t.stopping)
 
 let wait t = Fiber.shield (fun () -> sync (Ivar.read t.finished))
 

@@ -37,6 +37,9 @@ let () =
 
 let fail e = raise (Error e)
 
+(* The refusal of a request to a closed client. *)
+let refuse_closed () = invalid_arg "Caravan_client: the client is closed"
+
 (* The text of an error of a connect or of a lookup. A refusal and a reset have
    the text of strerror(3), as with affect. [No_resources] and [Other] have the
    name of the errno that weft gives, for example EMFILE or ETIMEDOUT. A connect

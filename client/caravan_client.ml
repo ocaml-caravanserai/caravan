@@ -116,8 +116,7 @@ let idempotent m =
    outside the lock of the pool. *)
 let checkout ?reuse t ~host ~port =
   match
-    if Writers.is_stopping t.writers then
-      invalid_arg "Caravan_client: the client is closed" ;
+    if Writers.is_stopping t.writers then Error.refuse_closed () ;
     Pool.checkout ?reuse t.pool ~host ~port
   with
   | c ->
