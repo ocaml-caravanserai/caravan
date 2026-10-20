@@ -15,7 +15,7 @@ type t =
   ; protocol: string option
   ; max_message: int
   ; close_timeout: Span.t
-  ; read_timeout: Span.t
+  ; read_timeout: Span.t option (* [Some] of the read timeout, made once *)
   ; idle_timeout: Span.t option
   ; mutable in_frame: bool (* a byte of the frame came: with [reader] *)
   ; close_at: Clock.mono option Atomic.t (* the deadline of [close], set once *)
@@ -51,11 +51,14 @@ let set_close_deadline t =
     Flow.set_write_deadline t.flow d
   end
 
-(* The reads of [t.r]. Inside a frame, each read that waits gets the timeout
-   [read_timeout] from the start of its wait. Thus a slow frame with no long
-   pause can take more time than [read_timeout]. *)
+(* The reads of [t.r]. Each read of the flow sets the timeout of its wait. Until
+   the first byte of a frame, the timeout is [idle_timeout]. Inside a frame,
+   each read that waits gets the timeout [read_timeout] from the start of its
+   wait. Thus a slow frame with no long pause can take more time than
+   [read_timeout]. *)
 let read_bytes t buf off len =
-  if t.in_frame then Flow.set_read_timeout t.flow (Some t.read_timeout) ;
+  Flow.set_read_timeout t.flow
+    (if t.in_frame then t.read_timeout else t.idle_timeout) ;
   let n = Flow.read t.flow buf off len in
   (* A byte of the frame came, or the input ended: then [Frame.read] stops with
      End_of_file. *)
@@ -84,7 +87,7 @@ let make ?protocol ?(max_message = 8 * 1024 * 1024) ?(close_timeout = Span.s 5)
     ; protocol
     ; max_message
     ; close_timeout
-    ; read_timeout
+    ; read_timeout= Some read_timeout
     ; idle_timeout
     ; in_frame= false
     ; close_at= Atomic.make None
@@ -244,7 +247,6 @@ let rec next t part =
   (* The idle timeout applies until the first byte of the frame. The bytes of
      the frame can be in [t.r] at this time. *)
   t.in_frame <- Buf_reader.buffered t.r > 0 ;
-  if not t.in_frame then Flow.set_read_timeout t.flow t.idle_timeout ;
   let start = Buf_reader.consumed t.r in
   (* The UTF-8 of a text message, checked for each part of a frame as it
      arrives, after the [pending] bytes of an incomplete sequence (RFC 6455
