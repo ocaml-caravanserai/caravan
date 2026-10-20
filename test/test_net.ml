@@ -69,6 +69,72 @@ let ends_with suffix s = is_true ~msg:s (String.ends_with ~suffix s)
 (* [read_all] of [c], and an end of the stream by a reset. *)
 let read_to_end c = try read_all c with Flow.Closed -> ""
 
+(* [on_error_failures n] runs [n] handlers that fail at the same time, with an
+   [on_error] that raises [Sys_error "Broken pipe"] (the error of a broken
+   stderr). It gives the name of the exception of [Server.wait], then the names
+   of the exceptions in it if it is [Fiber.Multiple]. *)
+let on_error_failures n =
+  let config =
+    {config with on_error= (fun _ _ -> raise (Sys_error "Broken pipe"))}
+  in
+  let go = Ivar.create () and all_running = Ivar.create () in
+  let running = Atomic.make 0 in
+  let handler req =
+    if Atomic.fetch_and_add running 1 = n - 1 then Ivar.fill all_running () ;
+    sync (Ivar.read go) ;
+    failwith ("handler " ^ Request.path_only req)
+  in
+  Sim_support.run
+  @@ fun _ ->
+  Fiber.scope
+  @@ fun sw ->
+  let server = Server.start ~config ~engine:h1 sw handler in
+  Fiber.scope (fun s ->
+      for i = 1 to n do
+        ignore
+          (Sim_support.call ~name:"client" s (fun () ->
+               let c, r = connect server in
+               Fun.protect ~finally:(fun () -> Flow.close c)
+               @@ fun () ->
+               Flow.write_string c (get (Printf.sprintf "/%d" i)) ;
+               (* The cancel of the connections closes them. *)
+               try ignore (read_response r)
+               with Flow.Closed | Buf_reader.Eof | Failure _ -> () ) )
+      done ;
+      sync (Ivar.read all_running) ;
+      Ivar.fill go () ) ;
+  match Server.wait server with
+  | () ->
+      ["no exception"]
+  | exception Fiber.Multiple l ->
+      "Multiple" :: List.map (fun (e, _) -> Printexc.to_string e) l
+  | exception e ->
+      [Printexc.to_string e]
+
+(* [with_broken_stderr f] runs [f ()] with the standard error on a pipe with no
+   reader and with SIGPIPE ignored, as in the world of weft. Then it puts back
+   the standard error and the SIGPIPE behavior. It runs outside the fibers. *)
+let with_broken_stderr f =
+  flush stderr ;
+  let saved = Unix.dup Unix.stderr in
+  let r, w = Unix.pipe ~cloexec:true () in
+  Unix.close r ;
+  Unix.dup2 w Unix.stderr ;
+  Unix.close w ;
+  let sigpipe = Sys.signal Sys.sigpipe Sys.Signal_ignore in
+  Fun.protect
+    ~finally:(fun () ->
+      (* A failed write keeps its text in the buffer of [stderr]. /dev/null
+         takes this text, so that it does not come out later. *)
+      let null = Unix.openfile "/dev/null" [O_WRONLY; O_CLOEXEC] 0 in
+      Unix.dup2 null Unix.stderr ;
+      Unix.close null ;
+      (try flush stderr with Sys_error _ -> ()) ;
+      Unix.dup2 saved Unix.stderr ;
+      Unix.close saved ;
+      Sys.set_signal Sys.sigpipe sigpipe )
+    f
+
 let server_tests =
   group "Server"
     [ test "serves a GET on a free port" (fun () ->
@@ -245,7 +311,46 @@ let server_tests =
           equal string "ok" (read_all b) ;
           Flow.close b ;
           equal (list string) [{|Failure("engine")|}]
-            (List.map Printexc.to_string (Atomic.get errors)) ) ]
+            (List.map Printexc.to_string (Atomic.get errors)) )
+    ; test "an on_error that raises at a handler error makes wait raise it"
+        (fun () ->
+          let names = on_error_failures 1 in
+          equal (list string) [{|Sys_error("Broken pipe")|}] names )
+    ; test
+        "two exceptions of on_error at the same time make wait raise Multiple"
+        (fun () ->
+          let names = on_error_failures 2 in
+          equal (list string)
+            [ {|Multiple|}
+            ; {|Sys_error("Broken pipe")|}
+            ; {|Sys_error("Broken pipe")|} ]
+            names )
+    ; test "the default on_error ignores a broken stderr" (fun () ->
+          let handler _ = failwith "handler" in
+          let served =
+            with_broken_stderr
+            @@ fun () ->
+            Sim_support.run
+            @@ fun _ ->
+            (* [config] keeps the default on_error. *)
+            with_server ~engine:h1 ~handler
+            @@ fun server ->
+            let request () =
+              let c, r = connect server in
+              Flow.write_string c (get ~conn:"close" "/") ;
+              let status = read_response r in
+              Flow.close c ; status
+            in
+            let first = request () in
+            let second = request () in
+            [first; second]
+          in
+          equal int ~msg:"responses" 2 (List.length served) ;
+          List.iter
+            (fun s ->
+              is_true ~msg:"a 500 response"
+                (String.length s >= 3 && String.sub s 0 3 = "500") )
+            served ) ]
 
 (* A stop at once after the start, on 4 domains: the server fiber can run before
    or after the stop. *)
