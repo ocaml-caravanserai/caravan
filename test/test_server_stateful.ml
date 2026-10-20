@@ -83,7 +83,7 @@ let expected k =
   let closes = closes_by_request || closes_by_response in
   (summary code (if head then "" else body) closes, closes)
 
-(* Requests that make the server close over a body still unread in the kernel
+(* Requests that make the server close over a body still unread in the socket
    are rare among the kinds, so they get a share of their own. *)
 let kind_gen =
   let closes_over_unread k = k.body = Length large && snd (expected k) in
@@ -158,8 +158,25 @@ end
 
 (* The commands come from [Stateful] of windtrap, so that [Stateful.program] and
    [Stateful.execute] take them. The flat [command] of windtrap gives an
-   abstract type that these two functions do not take. *)
+   abstract type that these two functions do not take. [Private] has no
+   stability guarantee. The flake pins windtrap: after an update of windtrap, do
+   a check of this test. *)
 module Stateful = Windtrap.Private.Stateful
+
+(* The calls of each command in the system, for the check "never called" of
+   [stateful] of windtrap. The release of a connection calls [System.close] but
+   not the system function of the command "close". *)
+let names = ["connect"; "send"; "receive"; "close"]
+
+let calls = List.map (fun name -> (name, Atomic.make 0)) names
+
+let counted name f =
+  let n = List.assoc name calls in
+  fun x -> Atomic.incr n ; f x
+
+let counted2 name f =
+  let n = List.assoc name calls in
+  fun x y -> Atomic.incr n ; f x y
 
 let conn =
   Stateful.abstract "c"
@@ -170,16 +187,22 @@ let conn =
 
 let commands =
   let open Stateful in
-  [ command "connect" (Gen.unit @-> makes conn) Model.connect System.connect
+  [ command "connect"
+      (Gen.unit @-> makes conn)
+      Model.connect
+      (counted "connect" System.connect)
   ; command "send" ~pre:Model.can_send
       (conn ^-> kind_gen @-> returns unit)
-      Model.send System.send
+      Model.send
+      (counted2 "send" System.send)
   ; command "receive" ~pre:Model.can_receive
       (conn ^-> returns string)
-      Model.receive System.receive
+      Model.receive
+      (counted "receive" System.receive)
   ; command "close" ~pre:Model.can_close
       (conn ^-> returns unit)
-      Model.close System.close ]
+      Model.close
+      (counted "close" System.close) ]
 
 (* 300 programs by default. The mutation check runs this test again for each
    mutant, and each program opens many connections: it sets a lower count with
@@ -204,17 +227,24 @@ let execute p =
     ~finally:(fun () -> System.server := None)
     (fun () -> Stateful.execute p)
 
-(* A property over the programs, as [stateful] of windtrap makes it: the tags
-   "prop" and "stateful", and a failure that prints the record of the run of the
-   program, with [summary] as its one-line form. [stateful] itself runs each
-   program in the fiber of the test, thus it cannot give each program a new
-   run. *)
+(* A property over the programs. It keeps these parts of [stateful] of windtrap:
+   the tags "prop" and "stateful", a failure that prints the record of the run
+   of the program with [summary] as its one-line form, and the check "never
+   called" of each command (with [calls]). [stateful] itself runs each program
+   in the fiber of the test, thus it cannot give each program a new run. *)
 let stateful_tests =
   group "HTTP/1.1 connections"
     [ test ~tags:["prop"; "stateful"] "behave like the model" (fun () ->
           Windtrap.Private.Run.property ~count ~summary:Stateful.summary
             ~prints_run:true
             (Stateful.program ~steps:25 commands)
-            execute ) ]
+            execute ;
+          match List.filter (fun (_, n) -> Atomic.get n = 0) calls with
+          | [] ->
+              ()
+          | never ->
+              failf "never called: %s (over %d passing programs)"
+                (String.concat ", " (List.map fst never))
+                count ) ]
 
 let () = exit (Windtrap.run "server-stateful" [stateful_tests])
