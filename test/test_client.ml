@@ -210,6 +210,28 @@ let failing_after go =
       wait go ;
       failwith "x" )
 
+(* [none_counted flow] is [flow], and a count of the calls of [read_now] that
+   gave [None]. A reader makes such a call before each wait, and at each wake
+   with no byte. *)
+let none_counted flow =
+  let nones = Atomic.make 0 in
+  let read_now buf off len =
+    let r = Flow.read_now flow buf off len in
+    if Option.is_none r then Atomic.incr nones ;
+    r
+  in
+  ( Flow.make ~read:(Flow.read flow) ~read_now ~write:(Flow.write flow)
+      ~readable:(Flow.readable flow)
+      ~shutdown_send:(fun () -> Flow.shutdown_send flow)
+      ~close:(fun () -> Flow.close flow)
+      ~reset:(fun () -> Flow.reset flow)
+      ~set_read_deadline:(Flow.set_read_deadline flow)
+      ~set_write_deadline:(Flow.set_write_deadline flow)
+      ~set_read_timeout:(Flow.set_read_timeout flow)
+      ~set_write_timeout:(Flow.set_write_timeout flow)
+      ()
+  , nones )
+
 let exchange_tests =
   group "Exchange"
     [ test "a GET gets the response and its body" (fun () ->
@@ -1069,6 +1091,45 @@ let exchange_tests =
             (error_text (fun () ->
                  t.run (req ~meth:Method.POST ~body:failing "/") ) ) ;
           await s )
+    ; test "the end of the upload wakes the reader of the head one or two times"
+        (fun () ->
+          (* The writer fills [sent], then its result, with no wait between. The
+             reader of the head makes one read with no byte before its wait, and
+             one at each wake. It wakes at [sent] and at the end of the writer,
+             or only at the end of the writer: 2 or 3 reads with no byte. A turn
+             on a ready event gives more. The response comes 10 ms later. The
+             seed selects the event of the first wake, thus 20 requests. On 4
+             domains, a stale readiness can give one more wake. Thus the test
+             runs on one domain, where 100 seeds give 2 or 3. *)
+          Sim_support.run
+          @@ fun sim ->
+          with_client_flow sim
+          @@ fun ~scope ~server ~writers ~conn ~taken:_ ->
+          let flow, nones = none_counted conn.flow in
+          let conn = Conn.make ~host:"a" ~port:80 flow and releases = ref [] in
+          let r = Buf_reader.of_flow server in
+          let s =
+            Sim_support.call ~name:"server" scope (fun () ->
+                for _ = 1 to 20 do
+                  ignore (read_request r) ;
+                  Time.sleep Mono (Span.ms 10) ;
+                  Flow.write_string server
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                done )
+          in
+          let counts =
+            List.init 20 (fun _ ->
+                let before = Atomic.get nones in
+                let resp = exchange writers conn releases (req "/") in
+                equal string "ok" (Body.to_string (body resp)) ;
+                Atomic.get nones - before )
+          in
+          await s ;
+          let text = String.concat " " (List.map string_of_int counts) in
+          is_true
+            ~msg:("no turn on a ready event: " ^ text)
+            (List.for_all (fun n -> n = 2 || n = 3) counts) ;
+          is_true ~msg:("a wake at sent: " ^ text) (List.mem 3 counts) )
     ; test "a write error of the network lets the response body arrive"
         (fun () ->
           List.iter
