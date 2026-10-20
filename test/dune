@@ -37,7 +37,7 @@
   weft.sim
   windtrap
   http-date
-  ; test_client compares Resolver.numeric with the parser of Unix.
+  numeric_hosts
   ; test_net puts the standard error on a broken pipe for one test
   ; (with_broken_stderr). No fiber code of the suites calls Unix.
   unix)
@@ -45,6 +45,22 @@
   (glob_files ../src/*.ml)
   (glob_files ../client/*.ml)
   (glob_files ../websocket/*.ml)))
+
+; The hosts of the numeric tests of Resolver, shared by test_client and
+; test_numeric_unix.
+
+(library
+ (name numeric_hosts)
+ (modules numeric_hosts))
+
+; The numeric parser of Resolver against inet_pton, through
+; Unix.inet_addr_of_string. It is a suite of its own, so that the suites on the
+; simulator do not call this parser of Unix.
+
+(test
+ (name test_numeric_unix)
+ (modules test_numeric_unix)
+ (libraries caravan.client numeric_hosts windtrap unix))
 
 ; The application of the conformance tests, shared by test_conformance and
 ; conformance_server (make conformance).
