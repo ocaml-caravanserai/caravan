@@ -60,13 +60,14 @@ type t =
             such clients. *)
   ; on_error: exn -> Printexc.raw_backtrace -> unit
         (** The server calls it with the exceptions of handlers and response
-            bodies, and with the errors of accept. Two domains can call it at
-            the same time. It must not raise. An exception from it at a handler
-            or a body cancels all connections of the server. An exception from
-            it at an error of accept stops the server as a failure of the
-            listener. In the two cases, [Server.wait] raises it. At the fd
-            limit, the server reports the first error of accept, then tries
-            again each 100 ms with no more reports until an accept gives a
+            bodies, with the errors of accept, and with the error of a read of a
+            connection that fails while its handler runs. Two domains can call
+            it at the same time. It must not raise. An exception from it at a
+            handler, a body or a read cancels all connections of the server. An
+            exception from it at an error of accept stops the server as a
+            failure of the listener. In the two cases, [Server.wait] raises it.
+            At the fd limit, the server reports the first error of accept, then
+            tries again each 100 ms with no more reports until an accept gives a
             connection. The default writes the exception to [stderr] with stdlib
             I/O, so a slow [stderr] blocks the domain. *) }
 
