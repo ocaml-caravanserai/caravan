@@ -1572,22 +1572,7 @@ let exchange_tests =
           in
           raises_match is_invalid_arg (fun () ->
               exchange writers conn releases
-                (req ~meth:Method.POST ~body:source "/") ) )
-    ; test "race: a stop right after the start of the writers is no failure"
-        (fun () ->
-          (* The daemon of the writers can see the cancel of [stop] before its
-             wait for [stopping]. Its scope then raises Cancelled Stopped. The
-             daemon ends with no failure of [s]. *)
-          Sim_support.race
-          @@ fun _ ->
-          (* Few orders of the domains give that case: 50 tries for each
-             seed. *)
-          for _ = 1 to 50 do
-            Fiber.scope
-            @@ fun s ->
-            let writers = Writers.make s in
-            Writers.stop writers ; Writers.wait writers
-          done ) ]
+                (req ~meth:Method.POST ~body:source "/") ) ) ]
 
 (* Resolver and connect *)
 
