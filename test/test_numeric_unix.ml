@@ -1,6 +1,6 @@
-(* The numeric parser of Resolver against inet_pton. This suite links unix, thus
-   it is not in the suites of the simulator: their test code must not call
-   Unix. *)
+(* The numeric parser of Resolver against inet_pton, through
+   Unix.inet_addr_of_string. It is a suite of its own, so that the suites on the
+   simulator do not call this parser of Unix. *)
 
 open Windtrap
 module Resolver = Caravan_client.Private.Resolver

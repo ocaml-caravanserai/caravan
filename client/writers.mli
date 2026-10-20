@@ -3,7 +3,8 @@
 
 type result = (unit, exn * Printexc.raw_backtrace) Stdlib.result
 
-(* A function that a fiber of the writers runs: the write of a request. *)
+(* The write of a request body that a fiber of the writers runs, and its
+   result. *)
 type job
 
 (* The end of a job that the client cancelled. *)
