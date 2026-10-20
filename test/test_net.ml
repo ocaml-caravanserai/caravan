@@ -116,24 +116,29 @@ let on_error_failures n =
    the standard error and the SIGPIPE behavior. It runs outside the fibers. *)
 let with_broken_stderr f =
   flush stderr ;
-  let saved = Unix.dup Unix.stderr in
-  let r, w = Unix.pipe ~cloexec:true () in
-  Unix.close r ;
-  Unix.dup2 w Unix.stderr ;
-  Unix.close w ;
-  let sigpipe = Sys.signal Sys.sigpipe Sys.Signal_ignore in
-  Fun.protect
-    ~finally:(fun () ->
-      (* A failed write keeps its text in the buffer of [stderr]. /dev/null
-         takes this text, so that it does not come out later. *)
-      let null = Unix.openfile "/dev/null" [O_WRONLY; O_CLOEXEC] 0 in
-      Unix.dup2 null Unix.stderr ;
-      Unix.close null ;
-      (try flush stderr with Sys_error _ -> ()) ;
-      Unix.dup2 saved Unix.stderr ;
-      Unix.close saved ;
-      Sys.set_signal Sys.sigpipe sigpipe )
-    f
+  let saved = Unix.dup ~cloexec:true Unix.stderr in
+  let sigpipe = ref None in
+  let restore () =
+    (* A failed write keeps its text in the buffer of [stderr]. /dev/null takes
+       this text, so that it does not come out later. If /dev/null does not
+       open, the restore continues. *)
+    ( try
+        let null = Unix.openfile "/dev/null" [O_WRONLY; O_CLOEXEC] 0 in
+        Unix.dup2 null Unix.stderr ; Unix.close null
+      with Unix.Unix_error _ -> () ) ;
+    (try flush stderr with Sys_error _ -> ()) ;
+    Unix.dup2 saved Unix.stderr ;
+    Unix.close saved ;
+    Option.iter (Sys.set_signal Sys.sigpipe) !sigpipe
+  in
+  Fun.protect ~finally:restore (fun () ->
+      sigpipe := Some (Sys.signal Sys.sigpipe Sys.Signal_ignore) ;
+      let r, w = Unix.pipe ~cloexec:true () in
+      Unix.close r ;
+      Fun.protect
+        ~finally:(fun () -> Unix.close w)
+        (fun () -> Unix.dup2 w Unix.stderr) ;
+      f () )
 
 let server_tests =
   group "Server"
