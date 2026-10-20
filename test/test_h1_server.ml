@@ -325,8 +325,9 @@ let memory ?chunk ?(stall = false) ?(reset = false) ?(unwritable = false)
    input until a read with no wait finds nothing. The client sends [parts]: the
    first part at once, and the next part at each write of the engine. The empty
    part is the end of the stream. With [~error:e], the first read with no wait
-   that finds no input raises [e]. A read that waits fails. [empty_reads ()] is
-   the number of reads with no wait that found nothing. *)
+   that finds no input raises [e], and then the stream ends. A read that waits
+   fails. [empty_reads ()] is the number of reads with no wait that found
+   nothing. *)
 type fake_socket =
   {socket: Flow.t; written: unit -> string; empty_reads: unit -> int}
 
@@ -364,6 +365,7 @@ let fake_socket ?error parts =
       match !error with
       | Some e ->
           error := None ;
+          eof := true ;
           raise e
       | None ->
           if !eof then Some 0

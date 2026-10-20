@@ -409,7 +409,11 @@ let serve : Engine.t =
           | `Would_block ->
               loop ()
           | `Eof | (exception Flow.Closed) ->
-              left () )
+              left ()
+          (* A different failure of the read: the connection cannot be used
+             either. *)
+          | exception e when not (is_fatal e) ->
+              report e ; left () )
       in
       loop ()
     in
