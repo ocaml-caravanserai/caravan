@@ -1,4 +1,4 @@
-; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoint C3.
+; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoints C3 and C4.
 ; The other suites and the executables come back in later checkpoints.
 
 (tests
