@@ -255,13 +255,9 @@ let serve : Engine.t =
     (* [ended] is [true] after the end of the handler, also when it raises. *)
     let ended = Atomic.make false in
     let run_handler () =
-      match handler req with
-      | response ->
-          Atomic.set ended true ; response
-      | exception e ->
-          let bt = Printexc.get_raw_backtrace () in
-          Atomic.set ended true ;
-          Printexc.raise_with_backtrace e bt
+      Fun.protect
+        ~finally:(fun () -> Atomic.set ended true)
+        (fun () -> handler req)
     in
     match Fiber.fork_promise ~name:"caravan.exchange" s run_handler with
     | exception Fiber.Scope_closed ->
