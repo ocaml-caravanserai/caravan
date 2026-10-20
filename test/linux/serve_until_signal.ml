@@ -4,11 +4,9 @@
    /slow prints "started". It gives "done" when the server starts to stop, or
    "timeout" after 2 s.
 
-   /stuck prints "started", then "stopping" when the server starts to stop. Then
-   it waits 10 s.
-
-   /deaf does as /stuck, but when the server cancels it, it prints "cancelled"
-   and waits 10 s in a shield, deaf to the cancel. The shield does not block its
+   /deaf prints "started", then "stopping" when the server starts to stop. Then
+   it waits 10 s. When the server cancels it, it prints "cancelled". Then it
+   waits 10 s in a shield, deaf to the cancel. The shield does not block its
    domain, so the other fibers of the domain continue to do I/O. *)
 
 open Weft
@@ -37,8 +35,6 @@ let handler req =
            (choose
               [ wrap (stopping req) (fun () -> "done")
               ; wrap (Time.after Mono (Span.s 2)) (fun () -> "timeout") ] ) )
-  | "/stuck" ->
-      wait_for_stop req ; Response.string "done"
   | "/deaf" -> (
     match wait_for_stop req with
     | () ->
