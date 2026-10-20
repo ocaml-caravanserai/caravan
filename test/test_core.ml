@@ -1277,6 +1277,182 @@ let accept_error_tests =
             |} )
     ]
 
+(* The source rules. The libraries caravan, caravan.client and caravan.websocket
+   must use only weft for the time, the I/O and the domains, so that they run in
+   each world of weft. The scan reads the .ml files of src, client and websocket
+   as text. It does not read run, because caravan.run uses Weft_linux. *)
+
+(* The texts that the libraries must not contain. The first text is the name of
+   the old effects library, in two parts, so that a search of the tree for that
+   name finds only dune-project and the flake. The other texts are the worlds
+   and the internals of weft, the OS, the time and the processes of the stdlib,
+   the stdio of the stdlib, and the locks of the stdlib. clock.mli tells that
+   Clock.to_ns and Clock.of_ns are for the worlds and the scheduler only.
+   "read_line ()" is the read of the stdlib: the libraries have their own
+   read_line functions. Fiber.Mutex and Fiber.Semaphore are permitted. *)
+let forbidden =
+  [ "Aff" ^ "ect"
+  ; "Weft_linux"
+  ; "Weft_sim"
+  ; "Weft_posix"
+  ; "Weft_kqueue"
+  ; "Weft.Private"
+  ; "Private.Sched"
+  ; "Clock.to_ns"
+  ; "Clock.of_ns"
+  ; "Unix."
+  ; "UnixLabels."
+  ; "Thread."
+  ; "Domain."
+  ; "Sys.time"
+  ; "Sys.command"
+  ; "Sys.signal"
+  ; "Sys.set_signal"
+  ; "Sys.getenv"
+  ; "Sys.readdir"
+  ; "Sys.file_exists"
+  ; "Sys.remove"
+  ; "Sys.rename"
+  ; "Random.self_init"
+  ; "Random.State.make_self_init"
+  ; "print_"
+  ; "prerr_"
+  ; "Printf.printf"
+  ; "Printf.eprintf"
+  ; "Format.printf"
+  ; "Format.eprintf"
+  ; "Format.std_formatter"
+  ; "Format.err_formatter"
+  ; "stdout"
+  ; "stderr"
+  ; "stdin"
+  ; "open_in"
+  ; "open_out"
+  ; "In_channel."
+  ; "Out_channel."
+  ; "read_line ()"
+  ; "Printexc.print_backtrace"
+  ; "Mutex."
+  ; "Condition."
+  ; "Semaphore." ]
+
+(* The permitted uses: a file and a text of [forbidden]. *)
+let allowed =
+  [ (* The pool keeps a stdlib Mutex. No fiber code holds it across a sync, a
+       world effect, or a call into weft or into a Flow. *)
+    ("client/pool.ml", "Mutex.")
+  ; (* The default on_error writes to the standard error (write_error). *)
+    ("src/config.ml", "Printf.eprintf") ]
+
+let is_ident_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\'' ->
+      true
+  | _ ->
+      false
+
+(* [hits text] gives the line number and the text of each forbidden text in
+   [text]. It is a plain match, with no lexer: a comment or a string must not
+   contain a forbidden text. A match must start a word, so "print_" does not
+   match "pp_print_string". A lock of the stdlib does not match after
+   "Fiber.". *)
+let hits text =
+  let n = String.length text in
+  let at i sub =
+    let k = String.length sub in
+    i + k <= n && String.sub text i k = sub
+  in
+  let after_fiber i = i >= 6 && String.sub text (i - 6) 6 = "Fiber." in
+  let is_lock sub = List.mem sub ["Mutex."; "Condition."; "Semaphore."] in
+  let line = ref 1 and found = ref [] in
+  for i = 0 to n - 1 do
+    if i > 0 && text.[i - 1] = '\n' then incr line ;
+    if i = 0 || not (is_ident_char text.[i - 1]) then
+      List.iter
+        (fun sub ->
+          if at i sub && not (is_lock sub && after_fiber i) then
+            found := (!line, sub) :: !found )
+        forbidden
+  done ;
+  List.rev !found
+
+let show_hits l =
+  String.concat "\n"
+    (List.map (fun (line, sub) -> Printf.sprintf "%d %s" line sub) l)
+
+let source_tests =
+  group "Source rules"
+    [ test "the scan finds a forbidden text at the start of a word" (fun () ->
+          expect
+            (show_hits
+               (hits
+                  "let n = Unix.read fd buf 0 1\n\
+                   let () = print_string \"x\"\n\
+                   let m = Fiber.Mutex.create ()\n\
+                   let s = Mutex.create ()\n\
+                   let p = Format.pp_print_string\n\
+                   let a = Net.Unix path\n\
+                   let l = Buf_reader.read_line r ~max\n" ) )
+          @@ __POS_OF__
+               {|
+            1 Unix.
+            2 print_
+            4 Mutex.
+            |} )
+    ; test "the libraries use only weft for the time, the I/O and the domains"
+        (fun () ->
+          (* dune runs the test in _build/default/test, the mutation runner can
+             run it in the root. *)
+          let root = if Sys.file_exists "../src/config.ml" then ".." else "." in
+          let files dir =
+            Sys.readdir (Filename.concat root dir)
+            |> Array.to_list
+            (* The build of the mutation check also has the preprocessed files
+               (.pp.ml) in these directories. *)
+            |> List.filter (fun file ->
+                Filename.check_suffix file ".ml"
+                && not (Filename.check_suffix file ".pp.ml") )
+            |> List.sort compare
+            |> List.map (fun file -> dir ^ "/" ^ file)
+          in
+          let all = files "src" @ files "client" @ files "websocket" in
+          List.iter
+            (fun file ->
+              is_true ~msg:("the scan finds " ^ file) (List.mem file all) )
+            [ "src/server.ml"
+            ; "src/h1_server.ml"
+            ; "src/config.ml"
+            ; "client/pool.ml"
+            ; "websocket/connection.ml" ] ;
+          let found =
+            List.concat_map
+              (fun file ->
+                In_channel.with_open_bin
+                  (Filename.concat root file)
+                  In_channel.input_all
+                |> hits
+                |> List.map (fun (line, sub) -> (file, line, sub)) )
+              all
+          in
+          let not_allowed =
+            List.filter
+              (fun (file, _, sub) -> not (List.mem (file, sub) allowed))
+              found
+          in
+          expect
+            (String.concat "\n"
+               (List.map
+                  (fun (file, line, sub) ->
+                    Printf.sprintf "%s:%d %s" file line sub )
+                  not_allowed ) )
+          @@ __POS_OF__ {||} ;
+          (* An entry that matches nothing is old: remove it. *)
+          List.iter
+            (fun (file, sub) ->
+              is_true
+                ~msg:(file ^ " uses " ^ sub)
+                (List.exists (fun (f, _, s) -> f = file && s = sub) found) )
+            allowed ) ]
+
 let () =
   exit
     (run "core"
@@ -1294,4 +1470,5 @@ let () =
        ; request_tests
        ; response_tests
        ; handler_tests
-       ; accept_error_tests ] )
+       ; accept_error_tests
+       ; source_tests ] )
