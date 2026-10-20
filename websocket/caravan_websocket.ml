@@ -60,10 +60,10 @@ let is_key key =
 
 (* Runs [f] on the connection. If [f] ends, we close the connection. If [f]
    raises, we close with 1011 and give the exception to the server. If the
-   server cancels us, we do not close. A [Promise.Cancelled] from a promise of
-   [f] is an exception of [f]. A [Closed] is not an exception of [f] only if our
-   connection closes: else it comes from a different connection. When [stopping]
-   is ready, we close with 1001 (RFC 6455 §7.4.1: an endpoint that goes away).
+   server cancels us, we do not close. A [Closed] is not an exception of [f]
+   only if our connection closes: else it comes from a different connection.
+   When [stopping] is ready, we close with 1001 (RFC 6455 §7.4.1: an endpoint
+   that goes away).
 
    The watch of [stopping] is a daemon of a local scope: the scope cancels it
    when [f] and the close end. A fork into the new scope raises [Scope_closed]
@@ -72,7 +72,8 @@ let is_key key =
 
    A [Fiber.Cancelled] goes out of [run] only for a cancel of the caller. A
    [Fiber.Cancelled] of a different scope, for example of a scope inside [f], is
-   an exception of [f], and the server gets it as a [Failure]. *)
+   an exception of [f], and the server gets it as a [Failure]. A
+   [Promise.Cancelled] from a promise of [f] is an exception of [f]. *)
 let run ?(stopping = Weft.never) ?protocol ?max_message ?close_timeout
     ?write_timeout ?read_timeout ?idle_timeout f flow =
   let c =

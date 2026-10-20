@@ -79,9 +79,11 @@ val accept :
     raises a different exception, [accept] closes the connection with 1011 and
     gives the exception to the server, which reports it. A {!Closed} of a
     different connection, for example a different client, is such an exception.
+    [accept] does not accept extensions.
+
     A [Weft.Promise.Cancelled] from a promise of [f] is an exception of [f]. A
     [Weft.Fiber.Cancelled] that does not come from a cancel of the handler goes
-    to the server as a [Failure]. [accept] does not accept extensions.
+    to the server as a [Failure].
 
     If the server starts to stop before the engine writes the head of the 101,
     the client gets a [503] and [f] does not run (see
