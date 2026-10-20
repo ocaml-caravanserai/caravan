@@ -288,6 +288,41 @@ module Fake_listener = struct
   let close l = Tcp.Listener.close l.real
 end
 
+(* A listener with connections that wait in its queue: [accept] gives them with
+   no wait, as accept(2) when connections wait. When the queue is empty, the
+   first [accept] calls [empty]. Then [accept] waits until [close], and raises
+   EBADF. Only the acceptor calls [accept]. *)
+module Fake_queued_listener = struct
+  type t =
+    { queue: Net.t list Atomic.t
+    ; empty: (unit -> unit) Atomic.t
+    ; closed: unit Ivar.t }
+
+  let peer = Net.Tcp ("10.0.0.2", 40000)
+
+  let make ?(empty = ignore) sockets =
+    { queue= Atomic.make sockets
+    ; empty= Atomic.make empty
+    ; closed= Ivar.create () }
+
+  let addr _ = Net.Tcp ("10.0.0.1", 80)
+
+  let accept l =
+    match Atomic.get l.queue with
+    | c :: rest ->
+        Atomic.set l.queue rest ; (c, peer)
+    | [] ->
+        (Atomic.exchange l.empty ignore) () ;
+        sync (Ivar.read l.closed) ;
+        raise (Net.Error (Bad_fd, "Net.accept"))
+
+  let close l = ignore (Ivar.try_fill l.closed ())
+end
+
+(* An engine that keeps its connection until the stop. *)
+let until_stop (ctx : Engine.ctx) _flow _handler =
+  sync (Conn_info.stopping ctx.conn)
+
 let accept_loop_tests =
   group "Accept loop"
     [ test
@@ -344,6 +379,33 @@ let accept_loop_tests =
           raises_match is_bad_fd (fun () -> Server.wait server) ;
           equal int ~msg:"errors reported" 0 (List.length (Atomic.get errors)) ;
           Flow.close c )
+    ; test "the acceptor lets the other fibers run between two accepts"
+        (fun () ->
+          Sim_support.manual
+          @@ fun sim ->
+          let pairs = List.init 3 (fun _ -> Weft_sim.socket_pair sim) in
+          let l = Fake_queued_listener.make (List.map snd pairs) in
+          Fiber.scope
+          @@ fun sw ->
+          let server =
+            Server.start_with ~config ~engine:until_stop sw
+              (module Fake_queued_listener)
+              l handler
+          in
+          (* On 1 domain, the server fiber runs before this fiber. *)
+          let seen =
+            Fiber.scope (fun s ->
+                Sim_support.await
+                  (Sim_support.call s (fun () -> Server.open_connections server)) )
+          in
+          is_true
+            ~msg:(Printf.sprintf "connections at the first switch: %d" seen)
+            (seen < 3) ;
+          Weft_sim.settle sim ;
+          equal int ~msg:"open connections" 3 (Server.open_connections server) ;
+          Server.shutdown server ;
+          Server.wait server ;
+          List.iter (fun (c, _) -> Net.close c) pairs )
     ; test "a server that cannot start closes the listener" (fun () ->
           Sim_support.run
           @@ fun _ ->
