@@ -84,8 +84,10 @@ val stop_on_signals : t -> unit
     @raise Weft.Net.Error
       if the OS gives an error for a signal, for example [ENOMEM] of [signalfd].
       An error of a wait comes before the next stop of [s]. An error of
-      [Weft.Signal.unwatch] comes after the abort. Then the world can watch the
-      signals, and a third signal does not get its default action. *)
+      [Weft.Signal.unwatch] comes after the abort. If the unwatch of SIGINT
+      fails, the world continues to watch the two signals. If the unwatch of
+      SIGTERM fails, it continues to watch SIGTERM. A signal that the world
+      watches does not get its default action. *)
 
 (**/**)
 

@@ -174,8 +174,8 @@ let server_body config engine handler (module L : LISTENER) l ~slots ~stop
           ()
       | exception e ->
           failure := Some (e, Printexc.get_raw_backtrace ()) ) ;
-      (* A cancel of the scope of the server after the acceptor ended: no grace
-         is necessary. *)
+      (* A cancel of the scope of the server before this fork: no grace is
+         necessary. *)
       try
         Fiber.fork_daemon ~name:"caravan.grace" conns
           (grace config ~conns ~abort)
