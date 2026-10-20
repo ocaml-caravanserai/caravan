@@ -3600,9 +3600,9 @@ let timed_tests =
     ; test
         "the reaper closes an idle connection at the first tick after \
          idle_timeout" (fun () ->
-          (* [run] makes the reaper at t0. It ticks each half of [client_idle]
-             (6.5 s). The release at t0 + 1 s is young at the tick of t0 + 13
-             s. *)
+          (* [run] makes the reaper at t0. It ticks each 6.5 s, half of
+             [client_idle]. The release occurs at t0 + 1 s, thus the connection
+             is young at the second tick (t0 + 13 s). *)
           Sim_support.manual
           @@ fun sim ->
           let eof = Ivar.create () in
