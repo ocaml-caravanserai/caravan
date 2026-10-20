@@ -30,14 +30,15 @@ type t =
 (* The pause after an error of accept for resources, for example EMFILE. *)
 let pause = Span.ms 100
 
-(* The fiber of one connection. It owns the socket [c] and one slot. [finally]
-   does not sync, so it runs also in a cancelled fiber. *)
+(* The fiber of one connection. It owns the socket [c] and one slot. The flow
+   owns [c] from the start: [Tcp.flow] does not sync and does not raise.
+   [finally] does not sync, so it runs also in a cancelled fiber. *)
 let connection (config : Config.t) engine handler ~stop ~slots ~count ~id c peer
     () =
-  let flow = ref None in
+  let f = Tcp.flow c in
   Fun.protect
     ~finally:(fun () ->
-      (match !flow with Some f -> Flow.close f | None -> Net.close c) ;
+      Flow.close f ;
       Atomic.decr count ;
       Fiber.Semaphore.release slots )
     (fun () ->
@@ -45,8 +46,6 @@ let connection (config : Config.t) engine handler ~stop ~slots ~count ~id c peer
       let conn =
         Conn_info.make ~id ~peer ~local ~stopping:(Ivar.read stop) ()
       in
-      let f = Tcp.flow c in
-      flow := Some f ;
       engine
         {Engine.config; conn; is_stopping= (fun () -> Ivar.peek stop <> None)}
         f handler )
