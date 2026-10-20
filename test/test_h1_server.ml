@@ -467,20 +467,6 @@ let post ?(headers = []) path body =
     (String.concat "" (List.map (fun (n, v) -> n ^ ": " ^ v ^ "\r\n") headers))
     body
 
-(* The spans of the timeout tests. The tests advance only to these deadlines. *)
-let header_h = Span.s 3
-
-let idle_i = Span.s 5
-
-let timed_config =
-  { Config.default with
-    date_header= false
-  ; header_timeout= header_h
-  ; idle_timeout= idle_i
-  ; read_timeout= Span.s 13
-  ; write_timeout= Span.s 17
-  ; linger_timeout= Span.s 11 }
-
 let connection_tests =
   group "H1_server connections"
     [ test "a GET" (fun () ->
@@ -1283,12 +1269,15 @@ let timeout_tests =
             |} )
     ; test "a new connection that sends nothing is closed" (fun () ->
           (* The first wait for a request has the header timeout. *)
-          expect (show ~config:timed_config ~stall:true ~ends_after:header_h "")
+          expect
+            (show ~config:Server_support.timed_config ~stall:true
+               ~ends_after:Server_support.header_h "" )
           @@ __POS_OF__ {||} )
     ; test "an idle connection is closed" (fun () ->
           (* The close is not a linger: no [FIN]. *)
           expect
-            (show ~config:timed_config ~stall:true ~ends_after:idle_i (get "/"))
+            (show ~config:Server_support.timed_config ~stall:true
+               ~ends_after:Server_support.idle_i (get "/") )
           @@ __POS_OF__
                {|
             HTTP/1.1 200 OK\r\n
@@ -1341,7 +1330,7 @@ let timeout_tests =
           let t0 = Time.now Mono in
           Fiber.scope
           @@ fun s ->
-          let c = engine s (ctx timed_config) flow in
+          let c = engine s (ctx Server_support.timed_config) flow in
           Sim_support.advance sim (Span.s 1) ;
           pending := true ;
           Ivar.fill !wake () ;
@@ -1349,7 +1338,7 @@ let timeout_tests =
              deadline, not for a new one 1 s later. *)
           is_false ~msg:"the engine waits" (Sim_support.ended sim c) ;
           equal int ~msg:"wakeups" 1 !woken ;
-          Sim_support.ends_at sim ~t0 header_h c )
+          Sim_support.ends_at sim ~t0 Server_support.header_h c )
     ; test "a wakeup without input does not hold up a stopping server"
         (fun () ->
           (* The server stops when the flow finds nothing to read. *)
@@ -2116,8 +2105,9 @@ let disconnect_tests =
           (* After the two responses, the connection is idle. *)
           let first = get "/slow" in
           expect
-            (show ~watch:true ~stall:true ~config:timed_config
-               ~chunk:(String.length first) ~ends_after:(span_sum slow idle_i)
+            (show ~watch:true ~stall:true ~config:Server_support.timed_config
+               ~chunk:(String.length first)
+               ~ends_after:(span_sum slow Server_support.idle_i)
                (first ^ get "/") )
           @@ __POS_OF__
                {|
@@ -2220,12 +2210,15 @@ let disconnect_tests =
               ~set_write_deadline:ignore ()
           in
           slow_outcome := "" ;
-          let ctx = ctx {timed_config with cancel_on_disconnect= true} in
+          let ctx =
+            ctx {Server_support.timed_config with cancel_on_disconnect= true}
+          in
           Sim_support.manual (fun sim ->
               let t0 = Time.now Mono in
               (* After the response, the connection is idle. *)
               Fiber.scope (fun s ->
-                  Sim_support.ends_at sim ~t0 (span_sum slow idle_i)
+                  Sim_support.ends_at sim ~t0
+                    (span_sum slow Server_support.idle_i)
                     (engine s ctx flow) ) ) ;
           is_true ~msg:"woken" !woken ;
           expect (show_crlf (Buffer.contents out) ^ "\n" ^ !slow_outcome)
@@ -2580,15 +2573,13 @@ let handler_error_tests =
 (* The engine on a Tcp flow: the deadlines and the timeouts of each phase
    (plan-m2 K20 item 3), and a failed body. H is the header timeout, R is the
    read timeout, I is the idle timeout, W is the write timeout and L is the
-   linger timeout. H and R are less than I. *)
+   linger timeout. H is the span of Server_support. R, I, W and L are not: H and
+   R are less than I. *)
 let tcp_tests =
-  let header_h = Span.s 3 and read_r = Span.s 4 in
-  let write_w = Span.s 6 and linger_l = Span.s 7 in
+  let read_r = Span.s 4 and write_w = Span.s 6 and linger_l = Span.s 7 in
   let config =
-    { Config.default with
-      date_header= false
-    ; header_timeout= header_h
-    ; read_timeout= read_r
+    { Server_support.timed_config with
+      read_timeout= read_r
     ; idle_timeout= Span.s 10
     ; write_timeout= write_w
     ; linger_timeout= linger_l }
@@ -2646,7 +2637,7 @@ let tcp_tests =
             Sim_support.call ~name:"reader" s (fun () ->
                 response client request_timeout )
           in
-          Sim_support.ends_at sim ~t0 header_h reader ;
+          Sim_support.ends_at sim ~t0 Server_support.header_h reader ;
           Sim_support.cancel writer )
     ; test "the second head of a connection gets its own header timeout"
         (fun () ->
