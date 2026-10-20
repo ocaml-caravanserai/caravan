@@ -280,12 +280,15 @@ let serve : Engine.t =
           `Close
       | exception (Fiber.Cancelled _ as c) when is_fatal c ->
           (* The connection is cancelled, and so is the exchange. Wait for its
-             end, so that the engine reports a failure of its cleanup. *)
+             end, so that the engine reports a failure of its cleanup. The
+             cancel gives Promise.Cancelled, or Scope_closed to a fork of the
+             handler (plan-m2 K23). A Fiber.Cancelled is a failure: weft gives
+             it only for a scope that the handler cancelled. *)
           let bt = Printexc.get_raw_backtrace () in
           ( match Fiber.shield (fun () -> Promise.await p) with
           | _ ->
               ()
-          | exception (Promise.Cancelled | Fiber.Cancelled _) ->
+          | exception (Promise.Cancelled | Fiber.Scope_closed) ->
               ()
           | exception e ->
               report e ) ;
