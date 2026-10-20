@@ -406,6 +406,42 @@ let accept_loop_tests =
           Server.shutdown server ;
           Server.wait server ;
           List.iter (fun (c, _) -> Net.close c) pairs )
+    ; test
+        "a Cancelled of a different scope from accept is a failure of the \
+         listener: a request in progress gets the grace" (fun () ->
+          Sim_support.manual
+          @@ fun sim ->
+          let config, errors = collect config in
+          started := Ivar.create () ;
+          let go = Ivar.create () in
+          let client, socket = Weft_sim.socket_pair sim in
+          (* The second accept raises a cancel of no scope of the server. *)
+          let l =
+            Fake_queued_listener.make [socket] ~empty:(fun () ->
+                sync (Ivar.read go) ;
+                raise (Fiber.Cancelled Exit) )
+          in
+          let t0 = Time.now Mono in
+          Fiber.scope
+          @@ fun sw ->
+          let server =
+            Server.start_with ~config ~engine:fake sw
+              (module Fake_queued_listener)
+              l handler
+          in
+          let c = Tcp.flow client in
+          let r = Buf_reader.of_flow c in
+          Fiber.scope
+          @@ fun s ->
+          let response = Sim_support.call s (fun () -> read_response r) in
+          Flow.write_string c (get "/pause") ;
+          sync (Ivar.read !started) ;
+          Ivar.fill go () ;
+          equal string {|200 "done" close|}
+            (Sim_support.ends_at sim ~t0 (Span.ms 300) response) ;
+          raises (Fiber.Cancelled Exit) (fun () -> Server.wait server) ;
+          equal int ~msg:"errors reported" 0 (List.length (Atomic.get errors)) ;
+          Flow.close c )
     ; test "a server that cannot start closes the listener" (fun () ->
           Sim_support.run
           @@ fun _ ->
