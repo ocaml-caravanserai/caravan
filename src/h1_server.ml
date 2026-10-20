@@ -375,29 +375,12 @@ let serve : Engine.t =
      then. Bytes that come are a pipelined request: the engine keeps them for
      later. *)
   and await p body ~ended =
-    let response () = wrap (Promise.ready p) (fun r -> `Response r) in
+    let response = Promise.ready p in
     let read = wrap (H1_body.completed body) (fun () -> `Read) in
-    (* A wake can find nothing to read, as in [wait_for_input]. *)
-    let rec watch () =
-      match
-        sync
-          (choose
-             [response (); wrap (Flow.readable flow) (fun () -> `Readable)] )
-      with
-      | `Response r ->
-          `Response r
-      | `Readable -> (
-        match Buf_reader.fill_now r with
-        | `Bytes ->
-            `Response (Promise.await p)
-        | `Would_block ->
-            watch ()
-        | `Eof | (exception Flow.Closed) ->
-            left () )
     (* The engine cancelled the exchange because the client left. A failure of
        the handler during its cleanup is an error. The engine sends a response
        that came anyway. *)
-    and left () =
+    let left () =
       Promise.cancel p ;
       match Promise.await p with
       | r ->
@@ -407,9 +390,32 @@ let serve : Engine.t =
       | exception e when not (is_fatal e) ->
           report e ; `Disconnected
     in
+    (* A wake can find nothing to read, as in [wait_for_input]. Then the engine
+       syncs the same event again. *)
+    let watch () =
+      let wake =
+        choose
+          [ wrap response (fun r -> `Response r)
+          ; wrap (Flow.readable flow) (fun () -> `Readable) ]
+      in
+      let rec loop () =
+        match sync wake with
+        | `Response r ->
+            `Response r
+        | `Readable -> (
+          match Buf_reader.fill_now r with
+          | `Bytes ->
+              `Response (Promise.await p)
+          | `Would_block ->
+              loop ()
+          | `Eof | (exception Flow.Closed) ->
+              left () )
+      in
+      loop ()
+    in
     if not config.cancel_on_disconnect then `Response (Promise.await p)
     else
-      match sync (choose [response (); read]) with
+      match sync (choose [wrap response (fun r -> `Response r); read]) with
       | `Response r ->
           `Response r
       | `Read when Buf_reader.buffered r > 0 ->
