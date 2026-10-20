@@ -2340,6 +2340,67 @@ let handler_error_tests =
 
             ! Weft__Sched.Cancelled(_)
             |} )
+    ; test "a handler that forks after the cancel of its connection: no error"
+        (fun () ->
+          (* The wait of the handler ends, then the cancel comes before the
+             handler continues (C2A-2). Its fork then gives Scope_closed. *)
+          let started = Ivar.create () and go = Ivar.create () in
+          let handler _ =
+            Ivar.fill started () ;
+            sync (Ivar.read go) ;
+            Fiber.scope (fun s -> Fiber.fork s ignore) ;
+            Response.string "forked"
+          in
+          expect
+            (show ~handler
+               ~cancel_on:(fun () ->
+                 wrap (Ivar.read started) (fun () -> Ivar.fill go ()) )
+               (get "/") )
+          @@ __POS_OF__ {| |} )
+    ; test
+        "race: a handler that raises the Cancelled of its own scope at the \
+         cancel of its connection is reported" (fun () ->
+          (* The handler fails, and the test cancels the connection at the same
+             time. The handler records if its context was cancelled when it
+             raised: then weft gives Promise.Cancelled, a cancel. If not, its
+             Cancelled is a failure, and the engine reports it one time: in the
+             shield, or with a 500. *)
+          Sim_support.race (fun _ ->
+              let started = Ivar.create () and go = Ivar.create () in
+              let failed = ref false in
+              let handler _ =
+                Ivar.fill started () ;
+                sync (Ivar.read go) ;
+                ( try
+                    Fiber.scope (fun s ->
+                        Fiber.cancel s (Failure "inner") ;
+                        sync (always ()) )
+                  with e ->
+                    failed := not (Private.Cancel.is_cancelled ()) ;
+                    raise e ) ;
+                Response.string "after the scope"
+              in
+              let m = memory (get "/") and errors = ref [] in
+              let config =
+                config_for
+                  {Config.default with date_header= false}
+                  errors ~watch:false
+              in
+              Fiber.scope (fun s ->
+                  let c = engine ~handler s (ctx config) m.flow in
+                  sync (Ivar.read started) ;
+                  Ivar.fill go () ;
+                  Fiber.yield () ;
+                  Sim_support.cancel c ;
+                  match Sim_support.await c with
+                  | () | (exception Promise.Cancelled) ->
+                      () ) ;
+              let reported =
+                if !failed then ["Weft__Sched.Cancelled(_)"] else []
+              in
+              equal (list string) ~msg:"errors" reported !errors ;
+              if not !failed then
+                equal string ~msg:"no response" "" (m.output ()) ) )
     ; test "a handler that fails after its connection is cancelled is reported"
         (fun () ->
           (* The cancel comes when the handler waits, and the client does not
