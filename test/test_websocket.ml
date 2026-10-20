@@ -2580,6 +2580,62 @@ let time_tests =
              [big]. The time does not advance. *)
           equal int 1006 (closed_code (fun () -> Ws.recv c)) ;
           equal string "closed 1006 \"\"" (await big) )
+    ; test
+        "a recv after a cancel in a frame raises Closed, also with frames in \
+         the buffer" (fun () ->
+          Sim_support.manual
+          @@ fun sim ->
+          with_counted_socket sim
+          @@ fun s c peer counted ->
+          (* The peer reads nothing: [big] keeps the writer. *)
+          let big =
+            call s (fun () -> outcome (fun () -> Ws.send c (Binary large)))
+          in
+          Weft_sim.settle sim ;
+          let reader = call s (fun () -> Ws.recv c) in
+          (* One read takes the three frames. The reader waits for the writer to
+             send the Pong, and a complete message stays in the buffer. *)
+          let input =
+            client ~fin:false Text "Hel" ^ client Ping "p" ^ client Text "after"
+          in
+          Flow.write_string peer input ;
+          Weft_sim.settle sim ;
+          equal int ~msg:"the reader took the input" (String.length input)
+            (Atomic.get counted.read_bytes) ;
+          Sim_support.cancel reader ;
+          was_cancelled reader ;
+          equal int 1006 (closed_code (fun () -> Ws.recv c)) ;
+          equal string "closed 1006 \"\"" (await big) )
+    ; test "a Pong that waits for the writer is dropped after a close starts"
+        (fun () ->
+          Sim_support.manual
+          @@ fun sim ->
+          with_timed_socket sim
+          @@ fun s c peer ->
+          (* The peer reads nothing yet: [big] keeps the writer. *)
+          let big =
+            call s (fun () -> outcome (fun () -> Ws.send c (Binary large)))
+          in
+          Weft_sim.settle sim ;
+          (* The Pong for the Ping waits for the writer. Then the Close frame of
+             [close] waits after it. *)
+          let reader =
+            call s (fun () -> outcome (fun () -> ignore (Ws.recv c)))
+          in
+          Flow.write_string peer (client Ping "p") ;
+          Weft_sim.settle sim ;
+          let closer = call s (fun () -> outcome (fun () -> Ws.close c)) in
+          is_closing_now sim c ;
+          let r = Buf_reader.of_flow peer in
+          let next () = Frame.read r ~masked:false ~max:max_int in
+          equal int (String.length large) (String.length (next ()).payload) ;
+          equal string "ended" (await big) ;
+          (* RFC 6455 §5.5.1: no Pong after our Close frame. *)
+          equal string "close 1000" (show_frame (next ())) ;
+          Flow.write_string peer (client Close (code_reason 1000 "")) ;
+          equal string "ended" (await closer) ;
+          equal string "closed 1000 \"\"" (await reader) ;
+          raises End_of_file (fun () -> Frame.read r ~masked:false ~max:125) )
     ; test "a cancel inside a fragmented message closes with 1006" (fun () ->
           Sim_support.manual
           @@ fun sim ->
