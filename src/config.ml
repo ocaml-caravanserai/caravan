@@ -21,10 +21,14 @@ type t =
   ; on_error: exn -> Printexc.raw_backtrace -> unit }
 
 (* The default [on_error]. It writes with stdlib I/O, which blocks the domain
-   when the standard error is slow. *)
+   when the standard error is slow. The world ignores SIGPIPE, thus a write to a
+   broken pipe raises [Sys_error]. [on_error] must not raise, so it ignores this
+   error. *)
 let write_error exn bt =
-  Printf.eprintf "caravan: %s\n%s%!" (Printexc.to_string exn)
-    (Printexc.raw_backtrace_to_string bt)
+  try
+    Printf.eprintf "caravan: %s\n%s%!" (Printexc.to_string exn)
+      (Printexc.raw_backtrace_to_string bt)
+  with Sys_error _ -> ()
 
 let default =
   { addr= Net.Tcp ("127.0.0.1", 8080)

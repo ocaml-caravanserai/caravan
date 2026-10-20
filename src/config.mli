@@ -66,10 +66,12 @@ type t =
             handler, a body or a read cancels all connections of the server. An
             exception from it at an error of accept stops the server as a
             failure of the listener. In the two cases, [Server.wait] raises it.
-            At the fd limit, the server reports the first error of accept, then
-            tries again each 100 ms with no more reports until an accept gives a
-            connection. The default writes the exception to [stderr] with stdlib
-            I/O, so a slow [stderr] blocks the domain. *) }
+            Two exceptions from it at the same time go out of [Server.wait] as
+            [Weft.Fiber.Multiple]. At the fd limit, the server reports the first
+            error of accept, then tries again each 100 ms with no more reports
+            until an accept gives a connection. The default writes the exception
+            to [stderr] with stdlib I/O, so a slow [stderr] blocks the domain.
+            It ignores an error of [stderr], for example a broken pipe. *) }
 
 val default : t
 (** [default] listens on [127.0.0.1:8080] with a backlog of 1024 and at most
