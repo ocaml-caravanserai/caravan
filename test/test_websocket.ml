@@ -1311,46 +1311,7 @@ let large = String.make (1024 * 1024) 'x'
 
 let socket_tests =
   group "Connection on a socket"
-    [ test "race: fibers that send at the same time do not mix their frames"
-        (fun () ->
-          (* Two messages of each sender are larger than the buffers of a
-             socket: they need many writes. The total is less than 256 KiB. *)
-          let count = 40 in
-          let body name i =
-            String.make (if i mod 20 = 0 then 60_000 else i) name
-          in
-          Sim_support.race
-          @@ fun sim ->
-          with_socket sim
-          @@ fun c peer ->
-          in_scope
-          @@ fun s ->
-          let sender name =
-            call ~name:"sender" s (fun () ->
-                for i = 1 to count do
-                  Ws.send c
-                    (Binary (Printf.sprintf "%c %d %s" name i (body name i)))
-                done )
-          in
-          let a = sender 'a' and b = sender 'b' in
-          let r = Buf_reader.of_flow peer and last = Hashtbl.create 2 in
-          for _ = 1 to 2 * count do
-            let f = Frame.read r ~masked:false ~max:max_int in
-            match String.split_on_char ' ' f.payload with
-            | [name; i; data] ->
-                let i = int_of_string i
-                and prev =
-                  Option.value ~default:0 (Hashtbl.find_opt last name)
-                in
-                equal int ~msg:name (prev + 1) i ;
-                is_true ~msg:"intact" (data = body name.[0] i) ;
-                Hashtbl.replace last name i
-            | _ ->
-                fail "a message with incorrect content"
-          done ;
-          await a ;
-          await b )
-    ; test
+    [ test
         "after a protocol error, the peer gets the Close frame and the end of \
          the stream" (fun () ->
           (* The linger ends at the close timeout of 5 s. *)
@@ -2844,7 +2805,47 @@ let timed_server_tests =
 
 let race_tests =
   group "Races"
-    [ test "race: recv, send and close set deadlines at the same time" (fun () ->
+    [ test "race: fibers that send at the same time do not mix their frames"
+        (fun () ->
+          (* Two messages of each sender are larger than the buffers of a
+             socket: they need many writes. The total is less than 256 KiB. *)
+          let count = 40 in
+          let body name i =
+            String.make (if i mod 20 = 0 then 60_000 else i) name
+          in
+          Sim_support.race
+          @@ fun sim ->
+          with_socket sim
+          @@ fun c peer ->
+          in_scope
+          @@ fun s ->
+          let sender name =
+            call ~name:"sender" s (fun () ->
+                for i = 1 to count do
+                  Ws.send c
+                    (Binary (Printf.sprintf "%c %d %s" name i (body name i)))
+                done )
+          in
+          let a = sender 'a' and b = sender 'b' in
+          let r = Buf_reader.of_flow peer and last = Hashtbl.create 2 in
+          for _ = 1 to 2 * count do
+            let f = Frame.read r ~masked:false ~max:max_int in
+            match String.split_on_char ' ' f.payload with
+            | [name; i; data] ->
+                let i = int_of_string i
+                and prev =
+                  Option.value ~default:0 (Hashtbl.find_opt last name)
+                in
+                equal int ~msg:name (prev + 1) i ;
+                is_true ~msg:"intact" (data = body name.[0] i) ;
+                Hashtbl.replace last name i
+            | _ ->
+                fail "a message with incorrect content"
+          done ;
+          await a ;
+          await b )
+    ; test "race: recv, send and close set deadlines at the same time"
+        (fun () ->
           (* A reader inside a slow frame sets its read timeout before each
              read. A sender waits in a write, and a close sets the two deadlines
              of the flow from a different domain. The three calls end at the
