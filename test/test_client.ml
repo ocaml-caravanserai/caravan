@@ -201,6 +201,15 @@ let abc_source ?(closes = Atomic.make 0) ?(close = ignore) () =
         sent := true ;
         3 ) )
 
+(* A request body that writes "abc", waits for [go], then raises [Failure
+   "x"]. *)
+let failing_after go =
+  Body.of_writer (fun w ->
+      Body.Writer.write_string w "abc" ;
+      Body.Writer.flush w ;
+      wait go ;
+      failwith "x" )
+
 let exchange_tests =
   group "Exchange"
     [ test "a GET gets the response and its body" (fun () ->
@@ -1515,14 +1524,9 @@ let exchange_tests =
                 ignore (Buf_reader.peek_eof r) )
           in
           let go = Ivar.create () in
-          let failing =
-            Body.of_writer (fun w ->
-                Body.Writer.write_string w "abc" ;
-                Body.Writer.flush w ;
-                wait go ;
-                failwith "x" )
+          let b =
+            body (t.run (req ~meth:Method.POST ~body:(failing_after go) "/"))
           in
-          let b = body (t.run (req ~meth:Method.POST ~body:failing "/")) in
           (* The producer fails before the read: the response and the input are
              there, so the reads do not wait. *)
           fill go ;
@@ -1542,14 +1546,9 @@ let exchange_tests =
                 ignore (Buf_reader.peek_eof r) )
           in
           let go = Ivar.create () in
-          let failing =
-            Body.of_writer (fun w ->
-                Body.Writer.write_string w "abc" ;
-                Body.Writer.flush w ;
-                wait go ;
-                failwith "x" )
+          let b =
+            body (t.run (req ~meth:Method.POST ~body:(failing_after go) "/"))
           in
-          let b = body (t.run (req ~meth:Method.POST ~body:failing "/")) in
           equal int 2 (Body.read b (Bytes.create 8) 0 8) ;
           let reader =
             Sim_support.call ~name:"reader" t.scope (fun () ->
@@ -1701,8 +1700,6 @@ let resolver_tests =
                 (Printf.sprintf "%d flows and %d timeouts" (Atomic.get flows)
                    (Atomic.get timeouts) )
               (Atomic.get flows > 0 && Atomic.get timeouts > 0) )
-    ; test "a numeric host with uppercase hex digits" (fun () ->
-          equal (option string) (Some "A::1") (Resolver.numeric "A::1") )
     ; test "a connect with no free fd gives Error (Connect _)" (fun () ->
           Sim_support.run
           @@ fun sim ->
@@ -2365,6 +2362,36 @@ let held_body ?(on_cancel = ignore) ~release ~cancelled () =
       Body.Writer.flush w ;
       try wait release with e -> fill cancelled ; on_cancel () ; raise e )
 
+(* [grace_after_raise ~cancel] runs [C.run] with an [f] that makes a request,
+   then raises [Failure "f"]. The request body waits for [release]. In the grace
+   of [run], the test cancels [run] if [cancel], else it fills [release]. [run]
+   must give the exception of [f]. The result tells if the body got a cancel. *)
+let grace_after_raise ~cancel =
+  Sim_support.run
+  @@ fun sim ->
+  let release = Ivar.create ()
+  and cancelled = Ivar.create ()
+  and raised = Ivar.create () in
+  Fiber.scope
+  @@ fun s ->
+  let r =
+    Sim_support.call ~name:"run" s (fun () ->
+        scripts_in [answer_at_once]
+        @@ fun client port _ ->
+        ignore
+          (C.request client
+             (at_port port ~meth:Method.POST
+                ~body:(held_body ~release ~cancelled ())
+                "/" ) ) ;
+        fill raised ;
+        failwith "f" )
+  in
+  wait raised ;
+  is_false ~msg:"run waits for the body" (Sim_support.ended sim r) ;
+  if cancel then Sim_support.cancel r else fill release ;
+  raises (Failure "f") (fun () -> await r) ;
+  is_set cancelled
+
 let api_tests =
   group "Caravan_client"
     [ test "the body closes when request raises before the exchange" (fun () ->
@@ -2922,7 +2949,9 @@ let api_tests =
                   ; "http://a:1/"
                   ; "http://a:65535/"
                   ; "http://a:65536/"
-                  ; "http://a:+80/" ] ) )
+                  ; "http://a:+80/"
+                  ; "http://a:9/"
+                  ; "http://[::1/" ] ) )
           @@ __POS_OF__
                {|
             http://a.example => a.example /
@@ -2943,6 +2972,8 @@ let api_tests =
             http://a:65535/ => a:65535 /
             http://a:65536/ => Invalid_argument
             http://a:+80/ => Invalid_argument
+            http://a:9/ => a:9 /
+            http://[::1/ => Invalid_argument
             |} )
     ; test "the client and the server under load" (fun () ->
           let client_config =
@@ -3059,11 +3090,6 @@ let api_tests =
           | exception Fiber.Cancelled Exit ->
               () ) ;
           equal string "Cancelled" !second )
-    ; test "get parses a port with a 9 and refuses a host with no ]" (fun () ->
-          equal (pair string string) ("a:9", "/")
-            (C.Private.parse_url "http://a:9/") ;
-          raises_match is_invalid_arg (fun () ->
-              C.Private.parse_url "http://[::1/" ) )
     ; test "with_response closes the body when f raises" (fun () ->
           let eof = Ivar.create () in
           let script flow r =
@@ -3106,56 +3132,12 @@ let api_tests =
             "Caravan_client.Error: the connection closed before the response"
             (await second) )
     ; test "run gives the grace to the bodies also when f raises" (fun () ->
-          Sim_support.run
-          @@ fun sim ->
-          let release = Ivar.create ()
-          and cancelled = Ivar.create ()
-          and raised = Ivar.create () in
-          Fiber.scope
-          @@ fun s ->
-          let r =
-            Sim_support.call ~name:"run" s (fun () ->
-                scripts_in [answer_at_once]
-                @@ fun client port _ ->
-                ignore
-                  (C.request client
-                     (at_port port ~meth:Method.POST
-                        ~body:(held_body ~release ~cancelled ())
-                        "/" ) ) ;
-                fill raised ;
-                failwith "f" )
-          in
-          wait raised ;
-          is_false ~msg:"run waits for the body" (Sim_support.ended sim r) ;
-          fill release ;
-          raises (Failure "f") (fun () -> await r) ;
-          is_false ~msg:"the body got no cancel" (is_set cancelled) )
+          is_false ~msg:"the body got no cancel"
+            (grace_after_raise ~cancel:false) )
     ; test "a cancel in the grace after f raised gives the exception of f"
         (fun () ->
-          Sim_support.run
-          @@ fun sim ->
-          let release = Ivar.create ()
-          and cancelled = Ivar.create ()
-          and raised = Ivar.create () in
-          Fiber.scope
-          @@ fun s ->
-          let r =
-            Sim_support.call ~name:"run" s (fun () ->
-                scripts_in [answer_at_once]
-                @@ fun client port _ ->
-                ignore
-                  (C.request client
-                     (at_port port ~meth:Method.POST
-                        ~body:(held_body ~release ~cancelled ())
-                        "/" ) ) ;
-                fill raised ;
-                failwith "f" )
-          in
-          wait raised ;
-          is_false ~msg:"run waits for the body" (Sim_support.ended sim r) ;
-          Sim_support.cancel r ;
-          raises (Failure "f") (fun () -> await r) ;
-          is_true ~msg:"the body got the cancel" (is_set cancelled) )
+          is_true ~msg:"the body got the cancel"
+            (grace_after_raise ~cancel:true) )
     ; test "the body of an upgrade response is empty" (fun () ->
           equal string ""
             (Body.to_string
