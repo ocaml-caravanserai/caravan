@@ -5,11 +5,18 @@ let limits (c : Config.t) : H1_parse.limits =
   ; max_header_bytes= c.max_header_bytes
   ; max_header_count= c.max_header_count }
 
-(* Network failures end a connection. A cancel of the fiber goes on: a weft
-   cancel stays, and the next sync raises it again. A [Promise.Cancelled] is not
-   fatal: a handler can raise it, for example from the await of a child that it
-   cancelled (plan-m2 K22). *)
-let is_fatal = function Fiber.Cancelled _ -> true | _ -> false
+(* [is_fatal e] is [true] only for a cancel of the fiber: a [Fiber.Cancelled]
+   when the context of the fiber is cancelled. The engine does not report it and
+   raises it again: a weft cancel stays, and the next sync raises it again. A
+   [Fiber.Cancelled] of a scope that the handler cancelled is not fatal: weft
+   gives it as a failure of the handler. A [Promise.Cancelled] is not fatal: a
+   handler can raise it, for example from the await of a child that it cancelled
+   (plan-m2 K22). *)
+let is_fatal = function
+  | Fiber.Cancelled _ ->
+      Cancel.is_cancelled ()
+  | _ ->
+      false
 
 (* The response to a malformed request; the connection closes after it. A client
    that already left makes the write raise Flow.Closed, which ends the
@@ -271,7 +278,7 @@ let serve : Engine.t =
               (review M-2, probe P5)"] )
         when Cancel.is_cancelled () ->
           `Close
-      | exception (Fiber.Cancelled _ as c) ->
+      | exception (Fiber.Cancelled _ as c) when is_fatal c ->
           (* The connection is cancelled, and so is the exchange. Wait for its
              end, so that the engine reports a failure of its cleanup. *)
           let bt = Printexc.get_raw_backtrace () in
@@ -283,7 +290,7 @@ let serve : Engine.t =
           | exception e ->
               report e ) ;
           Printexc.raise_with_backtrace c bt
-      | exception e when not (is_fatal e) ->
+      | exception e ->
           report e ; fail_500 head
       | `Disconnected ->
           `Close
