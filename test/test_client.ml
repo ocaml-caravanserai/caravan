@@ -1593,7 +1593,38 @@ let resolver_tests =
           is_false ~msg:"the lookup waits" (Sim_support.ended sim c) ;
           Sim_support.cancel c ;
           raises Promise.Cancelled (fun () -> ignore (await c)) ;
-          equal int ~msg:"open fds" fds (Weft_sim.open_fds sim) ) ]
+          equal int ~msg:"open fds" fds (Weft_sim.open_fds sim) )
+    ; test "duplicate addresses connect one time" (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          Weft_sim.set_dns sim lookup_host (Addresses ["10.0.0.9"; "10.0.0.9"]) ;
+          equal (list string) ["10.0.0.9"] (Resolver.resolve lookup_host) )
+    ; test "race: a connect at its deadline leaks no socket" (fun () ->
+          (* The latency and the jitter put the end of the connect near its
+             deadline: before it, at it or after it. The seed selects the delay.
+             Over the seeds, the two results occur. *)
+          let config = {Client_config.default with connect_timeout= Span.s 3} in
+          let flows = Atomic.make 0 and timeouts = Atomic.make 0 in
+          Sim_support.race ~guard:(Span.s 10) (fun sim ->
+              Weft_sim.set_latency sim (Span.ms 2500) ;
+              Weft_sim.net_faults sim {Weft_sim.no_faults with jitter= Span.s 1} ;
+              let fds = Weft_sim.open_fds sim in
+              with_listener (Net.Tcp ("10.0.0.1", 80))
+              @@ fun () ->
+              ( match Connect.connect config ~host:"10.0.0.1" ~port:80 with
+              | flow ->
+                  Flow.close flow ; Atomic.incr flows
+              | exception Caravan_client.Error (Timeout `Connect) ->
+                  Atomic.incr timeouts ) ;
+              Weft_sim.settle sim ;
+              equal int ~msg:"only the listener is open" (fds + 1)
+                (Weft_sim.open_fds sim) ) ;
+          if Sys.getenv_opt "CARAVAN_SEED" = None then
+            is_true
+              ~msg:
+                (Printf.sprintf "%d flows and %d timeouts" (Atomic.get flows)
+                   (Atomic.get timeouts) )
+              (Atomic.get flows > 0 && Atomic.get timeouts > 0) ) ]
 
 (* Pool *)
 
