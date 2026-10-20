@@ -47,6 +47,10 @@ let handler req =
       Response.string "hello"
 
 let () =
+  (* A parent that ignores SIGINT (a shell job with &, nohup) gives the child
+     SIG_IGN, and weft Process.spawn resets only SIGPIPE. Then the third SIGINT
+     of the tests gets SIG_IGN after the unwatch. *)
+  Sys.set_signal Sys.sigint Sys.Signal_default ;
   let config =
     {Config.default with addr= Net.Tcp ("127.0.0.1", 0); date_header= false}
   in
