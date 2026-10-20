@@ -107,6 +107,11 @@ let acceptor (config : Config.t) (module L : LISTENER) l ~conns ~slots ~stop
             with
             | () ->
                 handed := true ;
+                (* weft does not switch at an accept that finds a connection.
+                   The yield lets the other fibers of the domain run between two
+                   accepts. A cancel at the yield leaves the slot with the
+                   connection. *)
+                Fiber.yield () ;
                 `Next
             | exception Fiber.Scope_closed ->
                 (* [conns] is cancelled. The next sync raises the cancel. *)
