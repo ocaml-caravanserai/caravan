@@ -55,7 +55,9 @@ val wait : t -> unit
     @raise Weft.Net.Error
       if the accept of connections failed. This failure also stopped [s]. If no
       fiber calls [wait], weft reports the failure as a promise that no fiber
-      awaited. An exception of [config.on_error] also goes out of [wait]. *)
+      awaited. An exception of [config.on_error] also goes out of [wait]. Two
+      exceptions from it at the same time go out of [wait] as
+      [Weft.Fiber.Multiple]. *)
 
 val open_connections : t -> int
 (** [open_connections s] is the number of connections that [s] serves at this
