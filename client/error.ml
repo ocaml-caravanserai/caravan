@@ -36,3 +36,31 @@ let () =
         None )
 
 let fail e = raise (Error e)
+
+(* The text of an error of a socket or of a lookup, as strerror(3) gives it for
+   the errno of the error. *)
+let net_text : Weft.Net.error -> string = function
+  | Would_block ->
+      "Resource temporarily unavailable"
+  | Bad_fd ->
+      "Bad file descriptor"
+  | Refused ->
+      "Connection refused"
+  | Reset ->
+      "Connection reset by peer"
+  | Broken_pipe ->
+      "Broken pipe"
+  | In_use ->
+      "Address already in use"
+  | No_entry ->
+      "No such file or directory"
+  | Exists ->
+      "File exists"
+  | Not_dir ->
+      "Not a directory"
+  | Is_dir ->
+      "Is a directory"
+  | Not_empty ->
+      "Directory not empty"
+  | No_resources s | Other s ->
+      s

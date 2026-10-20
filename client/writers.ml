@@ -1,115 +1,131 @@
-open Affect
+open Weft
+module Cancel = Caravan.Private.Cancel
 
 (* The writers of request bodies belong to the client, not to the fibers that
    make requests: a request returns its response while its body goes out, for
-   example through a proxy. A child call belongs to the fiber that makes it,
-   thus a supervisor of the client makes the calls. *)
+   example through a proxy. A fiber belongs to the scope that forks it, thus the
+   jobs are fibers of a scope of the client. *)
 
 type result = (unit, exn * Printexc.raw_backtrace) Stdlib.result
 
 (* A function that runs at the end of the job, or the result of the job. *)
-type ended = Running | Then of (result -> unit) | Ended of result
+type job_state = Running | Then of (result -> unit) | Ended of result
 
 type job =
   { body: unit -> unit
-  ; result: result Cell.Once.t
-  ; handle: unit Fun.Async.t Cell.Once.t
-  ; self: Fun.Async.Call.t Cell.Once.t
-  ; taken: bool Atomic.t
-  ; ended: ended Atomic.t }
+  ; result: result Ivar.t
+  ; handle: unit Promise.t option Atomic.t
+  ; self: Fiber.Id.t option Atomic.t
+  ; ended: job_state Atomic.t }
 
 let job body =
   { body
-  ; result= Cell.Once.make ()
-  ; handle= Cell.Once.make ()
-  ; self= Cell.Once.make ()
-  ; taken= Atomic.make false
+  ; result= Ivar.create ()
+  ; handle= Atomic.make None
+  ; self= Atomic.make None
   ; ended= Atomic.make Running }
 
-type t =
-  {jobs: job Port.t; stopping: unit Cell.Once.t; supervisor: unit Fun.Async.t}
+type t = {scope: Fiber.scope; stopping: unit Ivar.t; finished: unit Ivar.t}
 
 (* The end of a job that the client cancelled. A [Cancelled] of a different
-   call, which the producer raises, is an error of the user. *)
+   scope, which the producer raises, is an error of the user. *)
 exception Job_cancelled
 
+(* The reason of the cancel of the scope of the writers. *)
+exception Stopped
+
 (* A job sets its result in all cases, also when it is cancelled before its
-   first step. *)
+   first step. Thus its promise never holds a failure, and no fiber awaits
+   it. *)
 let run_job j =
-  Cell.Once.try_set j.self (Fun.Async.Call.current ()) ;
+  Atomic.set j.self (Some (Fiber.self ())) ;
   let r =
     match j.body () with
     | () ->
         Ok ()
-    | exception Fun.Async.Cancelled when Fun.Async.is_current_cancelled () ->
-        Error (Job_cancelled, Printexc.get_raw_backtrace ())
+    | exception (Fiber.Cancelled _ as e) ->
+        let bt = Printexc.get_raw_backtrace () in
+        if Cancel.is_cancelled () then Error (Job_cancelled, bt)
+        else Error (e, bt)
     | exception e ->
         Error (e, Printexc.get_raw_backtrace ())
   in
-  Cell.Once.try_set j.result r ;
+  ignore (Ivar.try_fill j.result r) ;
   match Atomic.exchange j.ended (Ended r) with
   | Then f ->
       f r
   | Running | Ended _ ->
       ()
 
-let make ?(on_stop = ignore) () =
-  let jobs = Port.make () and stopping = Cell.Once.make () in
-  let stop = Action.map (fun () -> `Stop) (Cell.Once.get' stopping) in
-  let take = Action.map (fun j -> `Job j) (Port.take' jobs) in
-  let rec loop () =
-    match Action.invoke (Action.choose [stop; take]) with
-    | `Stop ->
-        ()
-    | `Job j ->
-        Cell.Once.try_set j.handle (Fun.Async.call (fun () -> run_job j)) ;
-        loop ()
-  in
-  (* A cancel of the fiber that made the supervisor is a close too. A stop
-     without a cancel lets the jobs end (see [finish]). *)
-  let supervisor =
-    Fun.Async.call (fun () ->
-        Fun.Async.protect
-          ~finally:(fun () -> Cell.Once.try_set stopping ())
-          (fun () -> try loop () with Fun.Async.Cancelled -> on_stop ()) )
-  in
-  {jobs; stopping; supervisor}
+(* The daemon runs the scope of the writers until [stopping]. A [Cancelled
+   Stopped] from that scope is the end of the daemon: the chain of the daemon is
+   not cancelled, so it would be a failure of [s]. A cancel of [s] is a close
+   too: the daemon then ends with that cancel, and [on_stop] runs. *)
+let make ?(on_stop = ignore) s =
+  let ready = Ivar.create ()
+  and stopping = Ivar.create ()
+  and finished = Ivar.create () in
+  Fiber.fork_daemon ~name:"caravan-client" s (fun () ->
+      Stdlib.Fun.protect
+        ~finally:(fun () ->
+          on_stop () ;
+          ignore (Ivar.try_fill finished ()) )
+        (fun () ->
+          match
+            Fiber.scope (fun cs ->
+                Ivar.fill ready cs ;
+                sync (Ivar.read stopping) )
+          with
+          | () ->
+              ()
+          | exception Fiber.Cancelled Stopped ->
+              () ) ) ;
+  {scope= sync (Ivar.read ready); stopping; finished}
 
+let scope t = t.scope
+
+(* A cancelled caller gets [Fiber.Cancelled], not the refusal: the same cancel
+   can close the client at the same time in a different fiber. *)
+let refuse () =
+  Cancel.check () ;
+  invalid_arg "Caravan_client: the client is closed"
+
+(* After the body of the scope returns, a fork still works until the last member
+   ends. Thus [stopping] comes first. A start at the same time as [finish] can
+   still get a job, and the scope waits for it. *)
 let start t j =
-  let offer = Port.offer' t.jobs j `Taken
-  and stop = Action.map (fun () -> `Stop) (Cell.Once.get' t.stopping) in
-  match Action.invoke (Action.choose [offer; stop]) with
-  | `Taken ->
-      Atomic.set j.taken true
-  | `Stop ->
-      invalid_arg "Caravan_client: the client is closed"
-
-(* A cancel of the supervisor reaches all its jobs, also a job that it took
-   after [stopping] was set. *)
-let stop t =
-  Cell.Once.try_set t.stopping () ;
-  Fun.Async.cancel t.supervisor
-
-(* Takes no more jobs, and waits at most [grace] on the time line [time] for the
-   jobs that run: the supervisor call ends after its children. *)
-let finish t ~time ~grace =
-  Cell.Once.try_set t.stopping () ;
-  let ended = Action.map (fun () -> `Ended) (Fun.Async.get' t.supervisor) in
+  if Option.is_some (Ivar.peek t.stopping) then refuse () ;
   match
-    Action.invoke
-      (Action.choose
-         [ended; Caravan.Time.at time (Caravan.Time.after time grace) `Late] )
+    Fiber.fork_promise ~name:"caravan-client-writer" t.scope (fun () ->
+        run_job j )
   with
-  | `Ended | `Late ->
-      ()
-  | exception _ ->
-      ()
+  | p ->
+      Atomic.set j.handle (Some p)
+  | exception Fiber.Scope_closed ->
+      refuse ()
 
-let is_stopping t = Cell.Once.is_set t.stopping
+let is_started j = Option.is_some (Atomic.get j.handle)
 
-let wait t =
-  Fun.Async.mask_cancellation (fun () ->
-      try Fun.Async.get t.supervisor with Fun.Async.Cancelled -> () )
+(* A cancel before the fiber starts is not lost: the job then raises at its
+   first sync. A cancel after the end does nothing. *)
+let cancel j = Option.iter Promise.cancel (Atomic.get j.handle)
+
+(* The cancel reaches all the jobs, also a job that started after [stopping] was
+   set. *)
+let stop t =
+  ignore (Ivar.try_fill t.stopping ()) ;
+  Fiber.cancel t.scope Stopped
+
+(* Takes no more jobs, and waits at most [grace] for the jobs that run: the
+   daemon ends after them. A cancel of the caller ends the wait. *)
+let finish t ~grace =
+  ignore (Ivar.try_fill t.stopping ()) ;
+  try sync (choose [Ivar.read t.finished; Time.after Mono grace])
+  with Fiber.Cancelled _ -> ()
+
+let is_stopping t = Option.is_some (Ivar.peek t.stopping)
+
+let wait t = Fiber.shield (fun () -> sync (Ivar.read t.finished))
 
 (* [f] gets the result of the job: at once if the job ended, and then
    [when_done] gives the result too, else in the fiber of the job at its end.
@@ -124,15 +140,15 @@ let when_done j f =
         assert false
 
 let is_self j =
-  match Cell.Once.is_set j.self with
-  | false ->
+  match Atomic.get j.self with
+  | None ->
       false
-  | true ->
-      Fun.Async.Call.equal (Fun.Async.Call.current ()) (Cell.Once.get j.self)
+  | Some id ->
+      Fiber.Id.equal id (Fiber.self ())
 
-(* The result of a job that the supervisor took. With [cancel], the job stops
-   first if it runs: a cancel of a call that ended has no effect. *)
-let await ~cancel j =
-  Fun.Async.mask_cancellation (fun () ->
-      if cancel then Fun.Async.cancel (Cell.Once.get j.handle) ;
-      Cell.Once.get j.result )
+(* The result of a job that started. With [cancel], the job stops first if it
+   runs: a cancel of a fiber that ended has no effect. *)
+let await ~cancel:c j =
+  Fiber.shield (fun () ->
+      if c then cancel j ;
+      sync (Ivar.read j.result) )

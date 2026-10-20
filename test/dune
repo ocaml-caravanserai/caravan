@@ -1,4 +1,4 @@
-; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoint C2.
+; Temporary for M2 (plan-m2 3.1): the suites that build at checkpoint C3.
 ; The other suites and the executables come back in later checkpoints.
 
 (tests
@@ -10,7 +10,8 @@
   test_conformance
   test_net
   test_server
-  test_server_stateful)
+  test_server_stateful
+  test_client)
  (modules
   test_core
   test_tcp
@@ -20,17 +21,20 @@
   test_net
   test_server
   test_server_stateful
+  test_client
   memory_server
   wire)
  (libraries
   caravan
+  caravan.client
   conformance_app
   server_support
   sim_support
   weft
   weft.sim
   windtrap
-  http-date))
+  http-date
+  unix))
 
 ; The application of the conformance tests, shared by test_conformance and
 ; conformance_server (make conformance).
