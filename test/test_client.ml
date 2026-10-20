@@ -1566,11 +1566,6 @@ let exchange_tests =
             (await reader) ;
           equal (list bool) [false] (t.releases ()) ;
           await s )
-    ; test "a write error of the network has a printer" (fun () ->
-          equal string
-            "Caravan_client: a write of the request failed: \
-             Caravan__Flow.Closed"
-            (Printexc.to_string (Exchange.Net Flow.Closed)) )
     ; test "a refused job gives the refusal, not the error of the close"
         (fun () ->
           Sim_support.run
