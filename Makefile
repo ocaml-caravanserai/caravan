@@ -1,8 +1,4 @@
 
-# Test suites with mutation results to merge.
-SUITES = test_core test_h1 test_h1_server test_net test_server test_server_stateful \
-  test_stop_signal test_websocket test_client test_conformance
-
 .PHONY: build fmt test mutate coverage autobahn conformance
 
 build:
@@ -14,57 +10,31 @@ fmt:
 test:
 	dune test --force
 
-# Mutation testing. Each suite runs on one domain: the runner forks for each
-# mutant, and OCaml forbids a fork after a domain starts. The runner tests
-# the mutants of one suite one at a time, and it keeps its verdicts in a file
-# named from the path of the executable and the name of the suite. Thus each
-# suite runs as MUTATE_SHARDS copies, each copy for a group of source files,
-# and all the copies run in parallel, MUTATE_JOBS at a time. The copies are
-# beside the suites, because the signal tests start a program from there.
-# They run directly, because dune lets only one build run. Each job keeps its
-# output in _build/_mutate_logs. The target fails if a job gives no result, for
-# example when its dry run fails. The report at the end lists the mutants
-# that no job kills. Options:
+# Mutation testing. dune runs each suite of test/ with its mutants. windtrap
+# tests the mutants of a suite in parallel children, and it keeps the
+# verdicts of each suite in a file of its own in _build/_mutants. The report
+# at the end merges these files and lists the mutants that no suite kills.
+# The target fails if the run of a suite without mutants fails, or if a
+# mutant survives. Options:
 # - MUTATE=websocket/ tests only the mutants of the files under this prefix.
 #   A run without it first removes all verdicts.
-# - MUTATE_TIMEOUT is the time limit of a test in seconds. A mutant that
-#   makes a test hang fails at this limit. Under many new connections, a
-#   loopback SYN can need a retransmission, and a connect then takes 1 s or
-#   3 s. Thus the limit is more than 3 s.
-# - MUTATE_STATEFUL_COUNT is the number of programs of the stateful test,
-#   300 in a normal run. Each program opens many connections, and the check
-#   runs the test again for each mutant. With less than 200, the test can
-#   fail its own rule that each label must occur.
+# - MUTATE_JOBS is the number of children of each suite at the same time,
+#   auto for one for each CPU.
+# - MUTATE_STATEFUL_COUNT is the number of programs of the stateful test
+#   (CARAVAN_STATEFUL_COUNT), 300 in a normal run. With less than 200, the
+#   test can fail its own rule that each cover label must occur.
+# - The race tests run 10 seeds for each mutant (CARAVAN_RACE_SEEDS), 100 in
+#   a normal run.
 MUTATE ?=
-MUTATE_JOBS ?= $(shell nproc)
-MUTATE_SHARDS ?= 8
-MUTATE_TIMEOUT ?= 5
+MUTATE_JOBS ?= auto
 MUTATE_STATEFUL_COUNT ?= 200
-MUTATE_FILES = $(filter $(MUTATE)%,$(sort $(wildcard src/*.ml websocket/*.ml client/*.ml)))
-MUTATE_LOGS = _build/_mutate_logs
 
 mutate:
-	dune build --instrument-with ppx_windtrap.mutate $(SUITES:%=./test/%.exe)
+	dune build --instrument-with ppx_windtrap.mutate @test/all
 	$(if $(MUTATE),,rm -rf _build/_mutants)
-	rm -rf $(MUTATE_LOGS) && mkdir -p $(MUTATE_LOGS)
-	for t in $(SUITES); do \
-	  for k in $$(seq $(MUTATE_SHARDS)); do \
-	    files=$$(echo $(MUTATE_FILES) | tr ' ' '\n' | awk -v n=$(MUTATE_SHARDS) -v k=$$k \
-	      '(NR - 1) % n == k - 1' | paste -sd, -); \
-	    [ -n "$$files" ] && echo $$t $$k $$files; \
-	  done; \
-	done | xargs -P $(MUTATE_JOBS) -n 3 sh -c ' \
-	  exe=_build/default/test/$$0.mutate-$$1.exe; \
-	  cp -f _build/default/test/$$0.exe $$exe; \
-	  TEST_DOMAINS=1 CARAVAN_STATEFUL_COUNT=$(MUTATE_STATEFUL_COUNT) \
-	    ./$$exe --mutate=$$2 --timeout=$(MUTATE_TIMEOUT) \
-	    > $(MUTATE_LOGS)/$$0.$$1.log 2>&1 || true'
-	@failed=$$(grep -L -E "^mutants|leaves no mutant|links no instrumented" $(MUTATE_LOGS)/*.log); \
-	if [ -n "$$failed" ]; then \
-	  echo "These jobs gave no result:"; \
-	  for f in $$failed; do echo "  $$f: $$(tail -1 $$f)"; done; \
-	  exit 1; \
-	fi
+	WINDTRAP_MUTATE=$(or $(MUTATE),1) WINDTRAP_MUTATE_JOBS=$(MUTATE_JOBS) \
+	  CARAVAN_STATEFUL_COUNT=$(MUTATE_STATEFUL_COUNT) CARAVAN_RACE_SEEDS=10 \
+	  dune runtest --force --instrument-with ppx_windtrap.mutate test
 	dune exec --instrument-with ppx_windtrap.mutate windtrap -- mutants
 
 coverage:
@@ -78,10 +48,10 @@ coverage:
 CONTAINER ?= podman
 
 autobahn:
-	dune build test/autobahn_server.exe
+	dune build test/linux/autobahn_server.exe
 	mkdir -p autobahn/reports
 	: > autobahn/reports/server.log
-	./_build/default/test/autobahn_server.exe > autobahn/reports/server.log 2>&1 & server=$$!; \
+	./_build/default/test/linux/autobahn_server.exe > autobahn/reports/server.log 2>&1 & server=$$!; \
 	trap 'kill $$server 2>/dev/null' EXIT INT TERM; \
 	for i in $$(seq 50); do grep -q '^listening' autobahn/reports/server.log && break; sleep 0.1; done; \
 	grep -q '^listening' autobahn/reports/server.log || { echo "The server did not start."; exit 1; }; \
@@ -118,12 +88,12 @@ CONFORMANCE_PSQL = $(CONTAINER) exec -i $(CONFORMANCE_PG) psql -X -q -v ON_ERROR
 conformance:
 	@test "$(notdir $(CONTAINER))" = podman \
 	  || { echo "make conformance needs podman (CONTAINER=podman)."; exit 1; }
-	dune build test/conformance_server.exe
+	dune build test/linux/conformance_server.exe
 	mkdir -p conformance/reports
 	$(CONTAINER) build -t $(CONFORMANCE_IMAGE) conformance > conformance/reports/build.log 2>&1 \
 	  || { tail -20 conformance/reports/build.log; exit 1; }
 	: > conformance/reports/server.log
-	./_build/default/test/conformance_server.exe $(CONFORMANCE_PORT) \
+	./_build/default/test/linux/conformance_server.exe $(CONFORMANCE_PORT) \
 	  > conformance/reports/server.log 2>&1 & server=$$!; \
 	trap 'kill $$server 2>/dev/null; $(CONTAINER) rm -f $(CONFORMANCE_PG) > /dev/null 2>&1' EXIT; \
 	trap 'exit 130' INT TERM; \
