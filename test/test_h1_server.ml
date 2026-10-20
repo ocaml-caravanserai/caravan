@@ -19,18 +19,18 @@ let show_crlf s =
   in
   loop 0 ; Buffer.contents b
 
-(* [conn ~stopping ()] is the connection of each test. [stopping] is
-   [Weft.never] by default. *)
-let conn ?stopping () =
+(* [conn ~scheme ~stopping ()] is the connection of each test. [scheme] is
+   [`Http] and [stopping] is [Weft.never] by default. *)
+let conn ?scheme ?stopping () =
   Conn_info.make ~id:7
     ~peer:(Net.Tcp ("127.0.0.1", 50000))
     ~local:(Net.Tcp ("127.0.0.1", 8080))
-    ?stopping ()
+    ?scheme ?stopping ()
 
-(* [ctx ~stopping ~is_stopping config] is the context of an engine. By default
-   the server does not stop. *)
-let ctx ?stopping ?(is_stopping = fun () -> false) config =
-  {Engine.config; conn= conn ?stopping (); is_stopping}
+(* [ctx ~scheme ~stopping ~is_stopping config] is the context of an engine. By
+   default the server does not stop. *)
+let ctx ?scheme ?stopping ?(is_stopping = fun () -> false) config =
+  {Engine.config; conn= conn ?scheme ?stopping (); is_stopping}
 
 (* After an upgrade: what the client sends, until it ends. *)
 let echo_upgraded flow =
@@ -251,8 +251,9 @@ let handler req =
     | _ ->
         Response.string "hello"
 
-(* [engine s ctx flow] runs the engine on [flow] in a call of the scope [s]. *)
-let engine s ctx flow =
+(* [engine ~handler s ctx flow] runs the engine with [handler] on [flow] in a
+   call of the scope [s]. *)
+let engine ?(handler = handler) s ctx flow =
   Sim_support.call ~name:"engine" s (fun () ->
       Private.H1_server.serve ctx flow handler )
 
@@ -333,10 +334,11 @@ let config_for config errors ~watch =
    The engine runs in [Sim_support.run], thus in auto mode. With
    [~ends_after:d], it runs in manual mode, and it must end at [d] after the
    start ([Sim_support.ends_at]). With [~cancel_on:ready], the test cancels the
-   engine when the event [ready ()] is ready, as a stop of the server does. *)
-let serve ?(config = {Config.default with date_header= false}) ?chunk
-    ?ends_after ?cancel_on ?stall ?reset ?unwritable ?(watch = false)
-    ?false_wakes input =
+   engine when the event [ready ()] is ready, as a stop of the server does.
+   [handler] is {!handler} by default. *)
+let serve ?(config = {Config.default with date_header= false})
+    ?(handler = handler) ?chunk ?ends_after ?cancel_on ?stall ?reset ?unwritable
+    ?(watch = false) ?false_wakes input =
   let errors = ref [] in
   (* The end of the input looks like a client that leaves: the engine watches
      for it only if the test asks. *)
@@ -350,13 +352,13 @@ let serve ?(config = {Config.default with date_header= false}) ?chunk
       Sim_support.manual (fun sim ->
           let t0 = Time.now Mono in
           Fiber.scope (fun s ->
-              Sim_support.ends_at sim ~t0 d (engine s ctx m.flow) ) )
+              Sim_support.ends_at sim ~t0 d (engine ~handler s ctx m.flow) ) )
   | None, None ->
       Sim_support.run (fun _ -> Private.H1_server.serve ctx m.flow handler)
   | None, Some ready ->
       Sim_support.run (fun _ ->
           Fiber.scope (fun s ->
-              let c = engine s ctx m.flow in
+              let c = engine ~handler s ctx m.flow in
               sync (ready ()) ;
               Sim_support.cancel c ;
               match Sim_support.await c with
@@ -366,11 +368,11 @@ let serve ?(config = {Config.default with date_header= false}) ?chunk
                   () ) ) ) ;
   (m.output (), List.rev !errors)
 
-let show ?config ?chunk ?ends_after ?cancel_on ?stall ?reset ?unwritable ?watch
-    ?false_wakes input =
+let show ?config ?handler ?chunk ?ends_after ?cancel_on ?stall ?reset
+    ?unwritable ?watch ?false_wakes input =
   let out, errors =
-    serve ?config ?chunk ?ends_after ?cancel_on ?stall ?reset ?unwritable ?watch
-      ?false_wakes input
+    serve ?config ?handler ?chunk ?ends_after ?cancel_on ?stall ?reset
+      ?unwritable ?watch ?false_wakes input
   in
   show_crlf out
   ^ String.concat "" (List.map (fun e -> "\n! " ^ e) errors)
