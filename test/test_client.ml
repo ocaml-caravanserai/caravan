@@ -2829,7 +2829,87 @@ let api_tests =
           let id1 = List.nth (String.split_on_char ' ' first) 1 in
           equal string "close" (List.hd (String.split_on_char ' ' first)) ;
           let id2 = get_text client (url ^ "/id") in
-          is_true ~msg:(id1 ^ " then " ^ id2) (id1 <> id2) ) ]
+          is_true ~msg:(id1 ^ " then " ^ id2) (id1 <> id2) )
+    ; test "race: the client and the server under load" (fun () ->
+          Sim_support.race
+          @@ fun _ ->
+          client_in
+          @@ fun client url ->
+          let ids =
+            Fiber.scope (fun s ->
+                List.concat_map await
+                  (List.init 4 (fun _ ->
+                       Sim_support.call ~name:"loader" s (fun () ->
+                           List.init 5 (fun _ -> get_text client (url ^ "/id")) ) )
+                  ) )
+          in
+          equal int 20 (List.length ids) ;
+          let distinct = List.sort_uniq compare ids in
+          is_true
+            ~msg:(Printf.sprintf "%d connections" (List.length distinct))
+            (List.length distinct <= 4) )
+    ; test "a client that is not closed ends with its scope" (fun () ->
+          Sim_support.run
+          @@ fun _ ->
+          Server_support.with_server ~handler:api_handler
+          @@ fun server ->
+          let got =
+            Fiber.scope (fun s ->
+                let client = C.make s in
+                get_text client (url_of server ^ "/hello") )
+          in
+          equal string "hello" got )
+    ; test "the end of the scope closes the idle connections" (fun () ->
+          Sim_support.run
+          @@ fun sim ->
+          Server_support.with_server ~handler:api_handler
+          @@ fun server ->
+          let fds = Weft_sim.open_fds sim in
+          Fiber.scope (fun s ->
+              let client = C.make s in
+              equal string "hello" (get_text client (url_of server ^ "/hello")) ) ;
+          check_settled sim ~msg:"only the listener is open" (fun () ->
+              Weft_sim.open_fds sim = fds ) )
+    ; test "run in a cancelled fiber raises Cancelled" (fun () ->
+          Sim_support.run
+          @@ fun _ ->
+          let called = ref false in
+          raises_match
+            (function Fiber.Cancelled Exit -> true | _ -> false)
+            (fun () ->
+              Fiber.scope (fun s ->
+                  Fiber.cancel s Exit ;
+                  C.run (fun _ -> called := true) ) ) ;
+          is_false ~msg:"f ran" !called )
+    ; test
+        "race: a request after a cancel of the caller of run raises Cancelled"
+        (fun () ->
+          (* The cancel of [s] reaches the scope of the writers of the client.
+             The next request does no sync before its checkout and the start of
+             its writer. On a different domain, the daemon of the writers can
+             close the pool first. *)
+          Sim_support.race
+          @@ fun _ ->
+          Server_support.with_server ~handler:api_handler
+          @@ fun server ->
+          let url = url_of server ^ "/hello" and second = ref "no request" in
+          ( match
+              Fiber.scope (fun s ->
+                  C.run (fun client ->
+                      equal string "hello" (get_text client url) ;
+                      Fiber.cancel s Exit ;
+                      second :=
+                        match C.get client url with
+                        | _ ->
+                            "a response"
+                        | exception e ->
+                            exn_name e ) )
+            with
+          | () ->
+              fail "run returned"
+          | exception Fiber.Cancelled Exit ->
+              () ) ;
+          equal string "Cancelled" !second ) ]
 
 (* The client and exact time. Each test runs in manual mode. *)
 
