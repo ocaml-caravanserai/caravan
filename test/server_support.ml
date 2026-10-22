@@ -51,22 +51,16 @@ let read_exactly flow n =
 (* [span] compares two spans in a check, for example an end time. *)
 let span = Windtrap.Testable.make ~pp:Span.pp ~equal:Span.equal
 
-(* [inner] with counts, as proof that the code took data or set a deadline: the
-   bytes that reads gave, and the calls of [set_write_deadline]. [write]
-   replaces the write of [inner], [on_write_deadline] gets each write deadline,
-   and [on_write_timeout] gets each write timeout.
-
-   On main 43460ae, test_client and test_websocket count the write deadlines,
-   and this counter is for them. K20 moves the write limits of the client and
-   the websocket to [set_write_timeout]. Thus C3 and C4 change this counter to
-   what their tests need. [counted] forwards the two timeouts, so that the flow
-   keeps the timeouts of the code under test. *)
-type counted =
-  {flow: Flow.t; read_bytes: int Atomic.t; write_deadlines: int Atomic.t}
+(* [inner] with a count of the bytes that reads gave, as proof that the code
+   took data. [write] replaces the write of [inner], [on_write_deadline] gets
+   each write deadline, and [on_write_timeout] gets each write timeout.
+   [counted] forwards the deadlines and the timeouts, so that the flow keeps the
+   limits of the code under test. *)
+type counted = {flow: Flow.t; read_bytes: int Atomic.t}
 
 let counted ?write ?(on_write_deadline = ignore) ?(on_write_timeout = ignore)
     inner =
-  let read_bytes = Atomic.make 0 and write_deadlines = Atomic.make 0 in
+  let read_bytes = Atomic.make 0 in
   let took n = ignore (Atomic.fetch_and_add read_bytes n) in
   let read buf off len =
     let n = Flow.read inner buf off len in
@@ -77,7 +71,6 @@ let counted ?write ?(on_write_deadline = ignore) ?(on_write_timeout = ignore)
     Option.iter took r ; r
   in
   let set_write_deadline d =
-    Atomic.incr write_deadlines ;
     on_write_deadline d ;
     Flow.set_write_deadline inner d
   in
@@ -95,7 +88,7 @@ let counted ?write ?(on_write_deadline = ignore) ?(on_write_timeout = ignore)
         Flow.set_write_timeout inner t )
       ()
   in
-  {flow; read_bytes; write_deadlines}
+  {flow; read_bytes}
 
 (* The server helpers *)
 
