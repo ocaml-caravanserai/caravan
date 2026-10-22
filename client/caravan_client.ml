@@ -48,7 +48,7 @@ let run ?config f =
       match make ?config s with
       | exception Fiber.Scope_closed ->
           (* The scope [s] is new, so only a cancel of the caller closes it. *)
-          Cancel.check () ; raise Fiber.Scope_closed
+          Cancel.scope_closed ()
       | t -> (
           (* The request bodies that still go get [close_grace]. A cancel of the
              caller ends the grace at once. *)

@@ -83,7 +83,7 @@ let run (config : Cfg.t) writers (conn : Conn.t) ~on_release req =
       let bt = Printexc.get_raw_backtrace () in
       on_release conn ~reusable:true ;
       match e with
-      | Fiber.Cancelled _ when not (Cancel.is_cancelled ()) ->
+      | Fiber.Cancelled _ when not (Cancel.is_own e) ->
           failwith
             "Caravan_client: the close of the request body raised Cancelled"
       | e ->

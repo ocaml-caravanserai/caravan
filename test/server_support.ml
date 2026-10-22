@@ -132,7 +132,7 @@ let tunnel authority client =
       | () ->
           ()
       | exception Fiber.Scope_closed ->
-          Private.Cancel.check () ; raise Fiber.Scope_closed ) ;
+          Private.Cancel.scope_closed () ) ;
       copy upstream client )
 
 (* For the disconnect and stop tests: /wait fills [waiting], then waits 10 s. A

@@ -5,18 +5,13 @@ let limits (c : Config.t) : H1_parse.limits =
   ; max_header_bytes= c.max_header_bytes
   ; max_header_count= c.max_header_count }
 
-(* [is_fatal e] is [true] only for a cancel of the fiber: a [Fiber.Cancelled]
-   when the context of the fiber is cancelled. The engine does not report it and
-   raises it again: a weft cancel stays, and the next sync raises it again. A
-   [Fiber.Cancelled] of a scope that the handler cancelled is not fatal: weft
-   gives it as a failure of the handler. A [Promise.Cancelled] is not fatal: a
-   handler can raise it, for example from the await of a child that it
-   cancelled. *)
-let is_fatal = function
-  | Fiber.Cancelled _ ->
-      Cancel.is_cancelled ()
-  | _ ->
-      false
+(* [is_fatal e] is [true] only for a cancel of the fiber ({!Cancel.is_own}). The
+   engine does not report it and raises it again: a weft cancel stays, and the
+   next sync raises it again. A [Fiber.Cancelled] of a scope that the handler
+   cancelled is not fatal: weft gives it as a failure of the handler. A
+   [Promise.Cancelled] is not fatal: a handler can raise it, for example from
+   the await of a child that it cancelled. *)
+let is_fatal = Cancel.is_own
 
 (* The response to a malformed request; the connection closes after it. A client
    that already left makes the write raise Flow.Closed, which ends the

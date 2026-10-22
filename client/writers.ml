@@ -43,12 +43,9 @@ let run_job j =
     match j.body () with
     | () ->
         Ok ()
-    | exception (Fiber.Cancelled _ as e) ->
-        let bt = Printexc.get_raw_backtrace () in
-        if Cancel.is_cancelled () then Error (Job_cancelled, bt)
-        else Error (e, bt)
     | exception e ->
-        Error (e, Printexc.get_raw_backtrace ())
+        let bt = Printexc.get_raw_backtrace () in
+        if Cancel.is_own e then Error (Job_cancelled, bt) else Error (e, bt)
   in
   ignore (Ivar.try_fill j.result r) ;
   match Atomic.exchange j.ended (Ended r) with

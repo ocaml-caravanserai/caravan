@@ -86,7 +86,7 @@ let run ?(stopping = Weft.never) ?protocol ?max_message ?close_timeout
       Fiber.fork_daemon ~name:"caravan-websocket-stop" s (fun () ->
           Weft.sync stopping ;
           Connection.close ~code:1001 ~reason:"server shutdown" c )
-    with Fiber.Scope_closed -> Cancel.check () ; raise Fiber.Scope_closed ) ;
+    with Fiber.Scope_closed -> Cancel.scope_closed () ) ;
   match f c with
   | () ->
       (* If the stop started a closing handshake, [close] waits for its end and
@@ -96,13 +96,9 @@ let run ?(stopping = Weft.never) ?protocol ?max_message ?close_timeout
   | exception Closed _ when Connection.is_closing c ->
       Connection.close c
   | exception e ->
-      (* [Cancel.is_cancelled] raises inside: take the backtrace first. *)
+      (* [Cancel.is_own] raises inside: take the backtrace first. *)
       let bt = Printexc.get_raw_backtrace () in
-      ( match e with
-      | Fiber.Cancelled _ when Cancel.is_cancelled () ->
-          Printexc.raise_with_backtrace e bt
-      | _ ->
-          () ) ;
+      if Cancel.is_own e then Printexc.raise_with_backtrace e bt ;
       Connection.close ~code:1011 c ;
       let e =
         match e with
