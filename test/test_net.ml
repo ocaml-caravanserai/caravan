@@ -225,8 +225,12 @@ let server_tests =
           Server.wait server ;
           equal string "false true" (read_all c) ;
           Flow.close c )
-    ; test "with every slot busy, shutdown still refuses new clients at once"
-        (fun () ->
+    ; test
+        "on 1 domain, with every slot busy, shutdown refuses new clients at \
+         once" (fun () ->
+          (* On 1 domain, the close(2) of the listener occurs in [shutdown]. On
+             more than one domain, it can occur later, and a client can connect
+             and then get a reset. *)
           Sim_support.run
           @@ fun _ ->
           let started = Ivar.create () and release = Ivar.create () in

@@ -217,8 +217,10 @@ let local_addr t = t.addr
 
 let open_connections t = Atomic.get t.open_connections
 
-(* The listener closes in the fiber of the caller, so that a connect right after
-   [shutdown] is refused. *)
+(* The listener closes in the fiber of the caller. On one domain, the OS then
+   refuses a connect right after [shutdown]. On more than one domain, weft can
+   do the close(2) later, on the domain that registered the listener. A client
+   that connects before that close gets a reset. *)
 let shutdown t =
   ignore (Ivar.try_fill t.stop ()) ;
   t.close_listener ()

@@ -32,10 +32,13 @@ val local_addr : t -> Weft.Net.addr
     [config.addr] has the port [0]. *)
 
 val shutdown : t -> unit
-(** [shutdown s] stops [s]. It closes the listening socket, so that the OS
-    refuses new clients, and idle connections close. The requests in progress
-    get [config.shutdown_grace] to finish, and their responses end their
-    connections. Then the server cancels them.
+(** [shutdown s] stops [s]. It closes the listening socket, and idle connections
+    close. The requests in progress get [config.shutdown_grace] to finish, and
+    their responses end their connections. Then the server cancels them.
+
+    After the close of the listening socket, the OS refuses new clients. On more
+    than one domain, the close can occur a short time after [shutdown] returns.
+    A client that connects in that time gets a reset after its connect.
 
     A handler can see the stop with {!Conn_info.stopping}. A response that
     switches protocols (an upgrade or a tunnel) gets a [503] in place of the
