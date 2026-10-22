@@ -83,7 +83,7 @@ let run ?(stopping = Weft.never) ?protocol ?max_message ?close_timeout
   Fiber.scope
   @@ fun s ->
   ( try
-      Fiber.fork_daemon ~name:"caravan-websocket-stop" s (fun () ->
+      Fiber.fork_daemon ~name:"caravan.websocket.stop" s (fun () ->
           Weft.sync stopping ;
           Connection.close ~code:1001 ~reason:"server shutdown" c )
     with Fiber.Scope_closed -> Cancel.scope_closed () ) ;

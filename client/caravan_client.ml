@@ -34,7 +34,7 @@ let make ?(config = Config.default) s =
   (* A cancel of [s] is a close too. *)
   let writers = Writers.make ~on_stop:(fun () -> Pool.close pool) s in
   let half = reap_interval config in
-  Fiber.fork_daemon ~name:"caravan-client-reaper" (Writers.scope writers)
+  Fiber.fork_daemon ~name:"caravan.client.reaper" (Writers.scope writers)
     (fun () ->
       while true do
         Time.sleep Mono half ; Pool.reap pool

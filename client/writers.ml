@@ -62,7 +62,7 @@ let make ?(on_stop = ignore) s =
   let ready = Ivar.create ()
   and stopping = Ivar.create ()
   and finished = Ivar.create () in
-  Fiber.fork_daemon ~name:"caravan-client" s (fun () ->
+  Fiber.fork_daemon ~name:"caravan.client" s (fun () ->
       Stdlib.Fun.protect
         ~finally:(fun () ->
           on_stop () ;
@@ -93,7 +93,7 @@ let is_stopping t = Option.is_some (Ivar.peek t.stopping)
 let start t j =
   if is_stopping t then refuse () ;
   match
-    Fiber.fork_promise ~name:"caravan-client-writer" t.scope (fun () ->
+    Fiber.fork_promise ~name:"caravan.client.writer" t.scope (fun () ->
         run_job j )
   with
   | p ->
