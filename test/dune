@@ -85,8 +85,7 @@
  (modules sim_support)
  (libraries weft weft.sim))
 
-; The tests of the harness. This suite is not in SUITES of the Makefile,
-; because it has no mutant of caravan.
+; The tests of the harness. This suite reaches no mutant of caravan.
 
 (test
  (name test_sim_support)

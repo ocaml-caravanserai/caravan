@@ -10,8 +10,9 @@ fmt:
 test:
 	dune test --force
 
-# Mutation testing. dune runs each suite of test/ with its mutants. windtrap
-# tests the mutants of a suite in parallel children, and it keeps the
+# Mutation testing. dune runs each suite of test/ with its mutants, but not
+# the suite of test/linux: it kills no mutant that the other suites do not
+# kill, and it needs a new process for each mutant. windtrap tests the mutants of a suite in parallel children, and it keeps the
 # verdicts of each suite in a file of its own in _build/_mutants. The report
 # at the end merges these files and lists the mutants that no suite kills.
 # The target fails if the run of a suite without mutants fails, or if a
@@ -30,11 +31,11 @@ MUTATE_JOBS ?= auto
 MUTATE_STATEFUL_COUNT ?= 200
 
 mutate:
-	dune build --instrument-with ppx_windtrap.mutate @test/all
+	dune build --instrument-with ppx_windtrap.mutate @@test/all
 	$(if $(MUTATE),,rm -rf _build/_mutants)
 	WINDTRAP_MUTATE=$(or $(MUTATE),1) WINDTRAP_MUTATE_JOBS=$(MUTATE_JOBS) \
 	  CARAVAN_STATEFUL_COUNT=$(MUTATE_STATEFUL_COUNT) CARAVAN_RACE_SEEDS=10 \
-	  dune runtest --force --instrument-with ppx_windtrap.mutate test
+	  dune build @@test/runtest --force --instrument-with ppx_windtrap.mutate
 	dune exec --instrument-with ppx_windtrap.mutate windtrap -- mutants
 
 coverage:
