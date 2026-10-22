@@ -11,10 +11,11 @@ test:
 	dune test --force
 
 # Mutation testing. dune runs each suite of test/ with its mutants, but not
-# the suite of test/linux: it kills no mutant that the other suites do not
-# kill, and it needs a new process for each mutant. windtrap tests the mutants of a suite in parallel children, and it keeps the
-# verdicts of each suite in a file of its own in _build/_mutants. The report
-# at the end merges these files and lists the mutants that no suite kills.
+# the suite of test/linux. That suite kills no mutant that the other suites do
+# not kill, and it needs a new process for each mutant. windtrap tests the
+# mutants of a suite in parallel children. It keeps the verdicts of each suite
+# in a file of its own in _build/_mutants. The report at the end merges these
+# files and lists the mutants that no suite kills.
 # The target fails if the run of a suite without mutants fails, or if a
 # mutant survives. Options:
 # - MUTATE=websocket/ tests only the mutants of the files under this prefix.

@@ -1549,6 +1549,27 @@ let source_tests =
                 (List.exists (fun (f, _, s) -> f = file && s = sub) found) )
             allowed ) ]
 
+(* Caravan uses [is_own] where a handler, a writer job or a websocket function
+   raises. Each case of the rule needs a test: a plant of a branch can look
+   correct at the other sites. *)
+let cancel_tests =
+  let module C = Private.Cancel in
+  let open Weft in
+  group "Cancel"
+    [ test "is_own is true only for the Cancelled of a cancelled fiber"
+        (fun () ->
+          Sim_support.run (fun _ ->
+              is_false ~msg:"Cancelled, no cancel"
+                (C.is_own (Fiber.Cancelled Exit)) ;
+              is_false ~msg:"Failure, no cancel" (C.is_own (Failure "x")) ;
+              Fiber.scope (fun s ->
+                  Fiber.cancel s Exit ;
+                  is_true ~msg:"Cancelled, cancelled"
+                    (C.is_own (Fiber.Cancelled Exit)) ;
+                  is_false ~msg:"Failure, cancelled" (C.is_own (Failure "x")) ;
+                  is_false ~msg:"Promise.Cancelled, cancelled"
+                    (C.is_own Promise.Cancelled) ) ) ) ]
+
 let () =
   exit
     (run "core"
@@ -1567,4 +1588,5 @@ let () =
        ; response_tests
        ; handler_tests
        ; accept_error_tests
+       ; cancel_tests
        ; source_tests ] )
