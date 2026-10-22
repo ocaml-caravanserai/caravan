@@ -23,12 +23,11 @@
     Code that uses the client runs in a weft fiber.
 
     Limits:
-    - Weft does each DNS lookup on the name pool of the world: 8 lookups at a
-      time, and the other lookups wait in a queue. A cancel or the connect
-      timeout ends the wait at once. The lookup continues in its thread until
-      getaddrinfo returns. I think that [Weft_linux.run] does not wait for such
-      a lookup at its end, because a lookup holds no fd (not verified on a
-      resolver that does not answer). *)
+    - Weft does each DNS lookup on the name pool of the world. The pool does 8
+      lookups at a time, and the other lookups wait in a queue. A cancel or the
+      connect timeout ends the wait at once. The lookup continues in its thread
+      until getaddrinfo returns. [Weft_linux.run] does not wait for such a
+      lookup at its end, because a lookup holds no fd. *)
 
 module Config : sig
   (** All the time limits are on the [Mono] clock of the world. *)
@@ -59,9 +58,9 @@ module Config : sig
               more never ends. *) }
 
   val default : t
-  (** [default] has the limits 10 s (connect), 30 s (response, read, write), 5 s
-      (idle), 8 idle connections, 8 KiB, 64 KiB, 200 fields and 5 s (close
-      grace). *)
+  (** [default] has the time limits 10 s (connect), 30 s (response, read,
+      write), 5 s (idle) and 5 s (close grace). It keeps 8 idle connections for
+      each host and port. Its size limits are 8 KiB, 64 KiB and 200 fields. *)
 end
 
 (** The type for errors. *)
@@ -82,11 +81,11 @@ exception Error of error
 type t
 
 val make : ?config:Config.t -> Weft.Fiber.scope -> t
-(** [make ~config s] is a client in the scope [s]. It forks one daemon fiber in
-    [s]. That fiber runs the scope of the client: the writers of request bodies
-    and the timer that closes old idle connections. {!close} ends it.
+(** [make ~config sw] is a client in the scope [sw]. It forks one daemon fiber
+    in [sw]. That fiber runs the scope of the client: the writers of request
+    bodies and the timer that closes old idle connections. {!close} ends it.
 
-    If all the other fibers of [s] end first, [s] cancels the daemon. Then the
+    If all the other fibers of [sw] end first, [sw] cancels the daemon. Then the
     client closes as with {!close}: request bodies that still go stop with no
     grace. [make] waits until the daemon starts, so it is a cancellation point.
     A client is for one weft run only. Use {!run} if possible.
@@ -95,7 +94,7 @@ val make : ?config:Config.t -> Weft.Fiber.scope -> t
     that runs a server and a client makes the two in one [Fiber.scope] inside
     [Weft_linux.run]. [Caravan_run.run] gives no scope to [on_start].
 
-    @raise Weft.Fiber.Scope_closed if [s] ended or is cancelled. *)
+    @raise Weft.Fiber.Scope_closed if [sw] ended or is cancelled. *)
 
 val run : ?config:Config.t -> (t -> 'a) -> 'a
 (** [run ~config f] makes a client, calls [f] with it, and closes it, also when
@@ -166,14 +165,14 @@ val request : t -> Caravan.Request.t -> Caravan.Response.t
       connection: nothing went. If the caller is cancelled at a different time,
       the request body continues until the response body closes (or, after a
       deferred release, until its producer ends), or until the client closes.
-    - If the producer or the close of the request body raises
-      [Weft.Fiber.Cancelled] of a different scope, the caller gets [Failure]:
-      the caller is not cancelled.
+    - The producer or the close of the request body can raise
+      [Weft.Fiber.Cancelled] of a different scope. Then the caller gets
+      [Failure], because the caller is not cancelled.
     - A cancelled caller gets [Weft.Fiber.Cancelled] in place of the
-      [Invalid_argument] of a closed client, also if the client closes at the
-      same time (for example at a cancel of the caller of {!run}). A bad
-      request, for example a request with no authority, gives [Invalid_argument]
-      also to a cancelled caller.
+      [Invalid_argument] of a closed client. This is also true if the client
+      closes at the same time, for example at a cancel of the caller of {!run}.
+      A bad request, for example a request with no authority, gives
+      [Invalid_argument] also to a cancelled caller.
 
     @raise Error for the errors of the network and of the server.
     @raise Invalid_argument

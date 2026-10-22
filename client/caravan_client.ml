@@ -29,10 +29,10 @@ let reap_interval (config : Config.t) =
 (* The reaper closes the idle connections that are too old. It is a daemon of
    the scope of the writers: [close] cancels it, and the end of the jobs ends
    it. *)
-let make ?(config = Config.default) s =
+let make ?(config = Config.default) sw =
   let pool = Pool.make config in
-  (* A cancel of [s] is a close too. *)
-  let writers = Writers.make ~on_stop:(fun () -> Pool.close pool) s in
+  (* A cancel of [sw] is a close too. *)
+  let writers = Writers.make ~on_stop:(fun () -> Pool.close pool) sw in
   let half = reap_interval config in
   Fiber.fork_daemon ~name:"caravan.client.reaper" (Writers.scope writers)
     (fun () ->

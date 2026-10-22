@@ -28,8 +28,8 @@ type t =
             that reads whole bodies. *)
   ; max_drain: int
         (** The server discards at most this number of bytes of a request body
-            that the handler did not read, with the chunk framing, to keep the
-            connection. A larger body closes the connection. *)
+            that the handler did not read, to keep the connection. The count
+            includes the chunk framing. A larger body closes the connection. *)
   ; header_timeout: Weft.Span.t
         (** The time to receive a request head, and for a new connection to
             start its first head. A late head gets 408. *)
@@ -54,29 +54,33 @@ type t =
   ; date_header: bool  (** Responses get a [Date] field. *)
   ; cancel_on_disconnect: bool
         (** The server cancels a handler when its client closes the connection,
-            or when a read of the connection fails, before the response and
-            after the server read the request body. A client that only
-            half-closes looks the same as a close: set it to [false] to serve
-            such clients. *)
+            or when a read of the connection fails. This applies after the
+            server read the request body and before the response. A client that
+            only half-closes looks the same as a close: set it to [false] to
+            serve such clients. *)
   ; on_error: exn -> Printexc.raw_backtrace -> unit
         (** The server calls it with the exceptions of handlers and response
-            bodies, with the errors of accept, and with the error of a read of a
-            connection that fails while its handler runs. Two domains can call
-            it at the same time. It must not raise. An exception from it at a
-            handler, a body or a read cancels all connections of the server. An
-            exception from it at an error of accept stops the server as a
-            failure of the listener. In the two cases, [Server.wait] raises it.
-            Two exceptions from it at the same time go out of [Server.wait] as
-            [Weft.Fiber.Multiple]. At the fd limit, the server reports the first
-            error of accept, then tries again each 100 ms with no more reports
-            until an accept gives a connection. The default writes the exception
-            to [stderr] with stdlib I/O, so a slow [stderr] blocks the domain.
-            It ignores an error of [stderr], for example a broken pipe. *) }
+            bodies, and with the errors of accept. It also gets the error of a
+            read of a connection that fails while its handler runs. At the fd
+            limit, the server reports the first error of accept. Then it tries
+            again each 100 ms, with no more reports, until an accept gives a
+            connection. Two domains can call it at the same time.
+
+            It must not raise. An exception from it at a handler, a body or a
+            read cancels all connections of the server. An exception from it at
+            an error of accept stops the server as a failure of the listener. In
+            the two cases, [Server.wait] raises it. Two exceptions from it at
+            the same time go out of [Server.wait] as [Weft.Fiber.Multiple].
+
+            The default writes the exception to [stderr] with stdlib I/O, so a
+            slow [stderr] blocks the domain. It ignores an error of [stderr],
+            for example a broken pipe. *) }
 
 val default : t
 (** [default] listens on [127.0.0.1:8080] with a backlog of 1024 and at most
-    1024 connections, 4 KiB buffers, the default limits (8 KiB request line, 16
-    KiB and 100 header fields), 8 MiB bodies, 64 KiB drains, timeouts of 10 s
-    (head) and 30 s (idle, read, write), 2 s of linger, a 10 s shutdown grace, a
-    [Date] field, cancels of handlers when their client leaves, and errors
-    written on [stderr]. The time and the date come from the world. *)
+    1024 connections. It has 4 KiB buffers, the default limits (8 KiB request
+    line, 16 KiB and 100 header fields), 8 MiB bodies and 64 KiB drains. Its
+    timeouts are 10 s (head) and 30 s (idle, read, write), with 2 s of linger
+    and a 10 s shutdown grace. It sends a [Date] field, cancels a handler when
+    its client leaves, and writes errors on [stderr]. The time and the date come
+    from the world. *)

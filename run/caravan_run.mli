@@ -23,7 +23,7 @@ val run :
     fiber code.
 
     @raise Weft.Net.Error
-      if the address cannot be bound, if the accept of connections failed, or if
-      the OS gives an error for SIGINT or SIGTERM (see
+      if the address cannot be bound, if the accept of connections failed, or
+      for an error of the OS for SIGINT or SIGTERM (see
       {!Caravan.Server.stop_on_signals}). An error for a signal cancels the
       scope of the server: the requests in progress get no grace. *)

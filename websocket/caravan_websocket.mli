@@ -154,13 +154,13 @@ val recv : t -> message
 
 val send : t -> message -> unit
 (** [send c m] sends [m] in one frame. Many fibers can send on a connection at
-    the same time: one fiber at a time has the writer of the connection, and the
+    the same time. One fiber at a time has the writer of the connection, and the
     others wait for it.
 
     If a cancel stops [send] before it gets the writer, the connection stays
     open. The writer can go to [send] when a different [send] ends, before
     [send] continues. A cancel after that point closes the connection with the
-    code 1006: each write of a TCP flow is a cancellation point, also before the
+    code 1006. Each write of a TCP flow is a cancellation point, also before the
     first byte of the frame.
 
     @raise Invalid_argument if [m] is a [Text] that is not valid UTF-8.

@@ -43,8 +43,8 @@ val make :
       [read] would wait.
     - [write buf off len] writes all [len] bytes of [buf] from [off], or raises.
     - [readable] is an event that is ready when [read] can give a result with no
-      wait, also at the end of the stream and after a close. It can be stale:
-      use [read_now] after it.
+      wait. It is also ready at the end of the stream and after a close. It can
+      be stale: use [read_now] after it.
     - [shutdown_send ()] sends the end of the stream to the peer.
     - [close ()] releases the resources of the flow. The flow calls it at most
       one time. After it, [readable] must be ready, and a read or a write that
@@ -114,9 +114,11 @@ val set_read_timeout : t -> Weft.Span.t option -> unit
     deadline [span] after the start of its first wait. A second wait of the same
     read keeps that deadline. The read raises {!Timeout} at the earlier of this
     deadline and the read deadline ({!set_read_deadline}). [None] removes the
-    timeout. A set does not change a read that waits at this time. Set it before
-    the reads that need it. It does no world effect, so a fiber can call it
-    before each read. *)
+    timeout.
+
+    A set does not change a read that waits at this time. Set it before the
+    reads that need it. It does no world effect, so a fiber can call it before
+    each read. *)
 
 val set_write_timeout : t -> Weft.Span.t option -> unit
 (** [set_write_timeout flow span] is as {!set_read_timeout}, for writes. A set
@@ -126,20 +128,20 @@ val set_write_timeout : t -> Weft.Span.t option -> unit
 
 val close : t -> unit
 (** [close flow] closes [flow]. A second close does nothing. Reads and writes on
-    a closed flow raise {!Closed}, also a read or a write that waits at the time
-    of the call in another fiber. It never waits, so a cancelled fiber can call
-    it. *)
+    a closed flow raise {!Closed}. This also applies to a read or a write that
+    waits in another fiber at the time of the call. It never waits, so a
+    cancelled fiber can call it. *)
 
 val reset : t -> unit
-(** [reset flow] closes [flow] with an abort: a TCP peer gets a reset, not the
-    end of the stream, so it can tell that it got a part of the data. After
+(** [reset flow] closes [flow] with an abort. A TCP peer gets a reset, not the
+    end of the stream, so it can tell that it got only a part of the data. After
     {!shutdown_send}, the peer gets the end of the stream (Linux and the
     simulator). On a closed flow, it does nothing. *)
 
 val linger : t -> max:int -> unit
 (** [linger flow ~max] prepares [flow] for a {!close} when the peer can send
     more input. On Linux and in the simulator, a close of a socket with unread
-    input sends a reset, and the reset can delete our last bytes before the peer
+    input sends a reset. The reset can delete our last bytes before the peer
     reads them. Thus [linger] calls {!shutdown_send}. Then it reads and discards
     the input until the end of the stream, for at most [max] bytes. RFC 9112
     section 9.6 gives this procedure for HTTP.

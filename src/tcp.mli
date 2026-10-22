@@ -59,9 +59,9 @@ module Listener : sig
       a [Fun.protect] at once.
 
       @raise Weft.Net.Error
-        with [Bad_fd] if [l] is closed, also by another fiber during the wait,
-        with [No_resources _] if the process has no free fd (the connection
-        stays in the queue, see [Accept_error]), and with the other errors of
+        with [Bad_fd] if [l] is closed, also by another fiber during the wait.
+        It raises [No_resources _] if the process has no free fd (the connection
+        stays in the queue, see [Accept_error]), and the other errors of
         accept(2). *)
 
   val close : t -> unit

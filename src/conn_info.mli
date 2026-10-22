@@ -36,12 +36,16 @@ val alpn : t -> string option
 (** [alpn c] is the protocol that TLS ALPN selected, for example ["h2"]. *)
 
 val stopping : t -> unit Weft.event
-(** [stopping c] is ready when the server starts to stop: at [Server.shutdown],
-    at [Server.abort], at a failure of the listener, at a cancel of the scope of
-    the server, or at the first SIGINT or SIGTERM of [Server.stop_on_signals].
-    It stays ready. A handler that runs for a long time, for example a stream of
-    events or a WebSocket handler, can put it in a [Weft.choose] with its other
-    events. *)
+(** [stopping c] is ready when the server starts to stop. These events start the
+    stop:
+    - [Server.shutdown] or [Server.abort]
+    - A failure of the listener
+    - A cancel of the scope of the server
+    - The first SIGINT or SIGTERM of [Server.stop_on_signals].
+
+    It stays ready. A handler that runs for a long time can put it in a
+    [Weft.choose] with its other events. Examples are a stream of events and a
+    WebSocket handler. *)
 
 val pp_addr : Format.formatter -> Weft.Net.addr -> unit
 (** [pp_addr] prints an address as [host:port], [[ipv6]:port] or the path of a

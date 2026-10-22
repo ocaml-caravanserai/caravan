@@ -16,10 +16,10 @@ val is_cancelled : unit -> bool
 
 val is_own : exn -> bool
 (* [is_own e] is [true] if [e] is the cancel of this fiber: a
-   [Weft.Fiber.Cancelled] when the context of the fiber is cancelled. A
-   [Weft.Fiber.Cancelled] of a different scope, for example of a scope that the
-   fiber cancelled, is not its own cancel: weft gives it as a failure. For each
-   other exception, [is_own] is [false].
+   [Weft.Fiber.Cancelled] when the context of the fiber is cancelled. The cancel
+   of a different scope, for example of a scope that the fiber cancelled, is not
+   its own cancel. weft gives it as a failure. For each other exception,
+   [is_own] is [false].
 
    For a [Weft.Fiber.Cancelled], [is_own] raises and catches an exception
    inside. Thus get the backtrace of [e] before the call. *)

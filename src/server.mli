@@ -35,11 +35,13 @@ val shutdown : t -> unit
 (** [shutdown s] stops [s]. It closes the listening socket, so that the OS
     refuses new clients, and idle connections close. The requests in progress
     get [config.shutdown_grace] to finish, and their responses end their
-    connections. Then the server cancels them. A handler can see the stop with
-    {!Conn_info.stopping}. A response that switches protocols (an upgrade or a
-    tunnel) gets a [503] in place of the switch (see {!Response.upgrade}).
-    [shutdown] does not wait (see {!wait}). A second call does nothing. Call it
-    from fiber code, also from a handler of [s].
+    connections. Then the server cancels them.
+
+    A handler can see the stop with {!Conn_info.stopping}. A response that
+    switches protocols (an upgrade or a tunnel) gets a [503] in place of the
+    switch (see {!Response.upgrade}). [shutdown] does not wait (see {!wait}). A
+    second call does nothing. Call it from fiber code, also from a handler of
+    [s].
 
     @raise Weft.Fiber.Not_in_fiber outside fiber code. *)
 
@@ -74,9 +76,9 @@ val stop_on_signals : t -> unit
     commit is lost.
 
     Call it in a daemon fiber, one time for each world. It stops one server. It
-    returns only after the second signal: in a fiber that is not a daemon, the
-    scope stays open after a stop by the first signal. With two calls in one
-    world, each signal goes to one call only, and the [unwatch] of one call
+    returns only after the second signal. Thus in a fiber that is not a daemon,
+    the scope stays open after a stop by the first signal. With two calls in one
+    world, each signal goes to one call only. Then the [unwatch] of one call
     makes the wait of the other call raise [Invalid_argument].
 
     The world must watch SIGINT and SIGTERM, for example
