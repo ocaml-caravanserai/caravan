@@ -50,6 +50,8 @@ let ( +: ) t d =
       failf "%s after the time is out of the range of the mono line"
         (span_text d)
 
+let just_before t = t +: Span.ns (-1)
+
 (* [is_at_or_after a b] is true if [a] is not before [b]. *)
 let is_at_or_after a b = Span.compare (Time.diff Mono a b) Span.zero >= 0
 
@@ -196,7 +198,7 @@ let steps fn sim ~t0 d ~yes ~no p =
   if Span.compare d (Span.ns 1) < 0 then
     failf "%s: the span %s is less than 1 ns" fn (span_text d) ;
   let target = t0 +: d in
-  let last = target +: Span.ns (-1) in
+  let last = just_before target in
   not_after fn ~limit:last "t0 + d - 1 ns" ;
   Weft_sim.settle sim ;
   if p () then failf "%s: %s at the start, before t0 + d" fn yes ;

@@ -13,14 +13,11 @@ let read_all = Server_support.read_all
 
 let read_exactly = Server_support.read_exactly
 
-let read_one flow = Flow.read flow (Bytes.create 1) 0 1
+let read_one = Server_support.read_one
 
 (* [write_big flow] writes [big] bytes to [flow]. It waits when the peer does
    not read. *)
 let write_big flow = Flow.write flow (Bytes.make big 'x') 0 big
-
-(* [just_before t] is the time 1 ns before [t]. *)
-let just_before t = Sim_support.(t +: Span.ns (-1))
 
 (* [waiting_read sim s flow] starts a read of 1 byte of [flow] in [s], and makes
    sure that the read waits after a settle. *)

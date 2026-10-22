@@ -96,6 +96,11 @@ val ( +: ) : Clock.mono -> Span.t -> Clock.mono
 
     @raise Failed on overflow. *)
 
+val just_before : Clock.mono -> Clock.mono
+(** [just_before t] is the time 1 ns before [t].
+
+    @raise Failed on overflow. *)
+
 val advance_to : Weft_sim.t -> Clock.mono -> unit
 (** [advance_to sim at] calls [Weft_sim.advance_until sim at], then
     [Weft_sim.settle sim]. [advance_until] ends at the same time as the fibers

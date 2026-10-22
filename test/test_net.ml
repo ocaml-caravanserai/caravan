@@ -16,8 +16,7 @@ let h1 = Private.H1_server.serve
 
 let ( +: ) = Sim_support.( +: )
 
-(* [just_before t] is the time 1 ns before [t]. *)
-let just_before t = t +: Span.ns (-1)
+let just_before = Sim_support.just_before
 
 (* Filled when /pause starts. A test makes a new Ivar before it starts. *)
 let started : unit Ivar.t ref = ref (Ivar.create ())

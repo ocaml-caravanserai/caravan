@@ -84,7 +84,7 @@ let port_of server =
 let url ?(host = "127.0.0.1") port path =
   Printf.sprintf "http://%s:%d%s" host port path
 
-let read_one flow = Flow.read flow (Bytes.create 1) 0 1
+let read_one = Server_support.read_one
 
 (* [find_sub sub s] is the index of the first [sub] in [s], if one. *)
 let find_sub sub s =

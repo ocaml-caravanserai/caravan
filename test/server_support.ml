@@ -48,6 +48,10 @@ let read_exactly flow n =
   in
   loop 0 ; Bytes.to_string buf
 
+(* [read_one flow] reads at most 1 byte of [flow]. It gives 1, or 0 at the end
+   of the stream. *)
+let read_one flow = Flow.read flow (Bytes.create 1) 0 1
+
 (* [span] compares two spans in a check, for example an end time. *)
 let span = Windtrap.Testable.make ~pp:Span.pp ~equal:Span.equal
 
