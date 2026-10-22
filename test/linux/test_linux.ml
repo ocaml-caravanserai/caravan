@@ -1,9 +1,9 @@
-(* The test_linux suite (plan-m2 K17): the behavior of caravan on the OS, in
-   Weft_linux.run. Each test runs one time on 1 domain and one time on 4
-   domains. A test waits for events, never for a time, except three items of
-   real time: the failure limit of 10 s for each test, the linger deadline of 5
-   s of test 7, and the fallback of 2 s of /slow of serve_until_signal, which
-   test 5 does not reach when the stop works. *)
+(* The test_linux suite: the behavior of caravan on the OS, in Weft_linux.run.
+   Each test runs one time on 1 domain and one time on 4 domains. A test waits
+   for events, never for a time, except three items of real time: the failure
+   limit of 10 s for each test, the linger deadline of 5 s of test 7, and the
+   fallback of 2 s of /slow of serve_until_signal, which test 5 does not reach
+   when the stop works. *)
 
 open Windtrap
 open Weft
@@ -36,7 +36,7 @@ let in_world ~domains f =
 (* The number of open socket fds of the process: the targets of /proc/self/fd
    that start with "socket:". The world has other fds (epoll, timerfd, eventfd)
    and its thread pool can open and close fds, so the tests count only the
-   sockets (spec-tests 6.2). *)
+   sockets. *)
 let socket_fds () =
   let is_socket fd =
     match Unix.readlink ("/proc/self/fd/" ^ fd) with
@@ -291,7 +291,7 @@ let with_program f =
     (fun () -> f p (lines out) wait)
 
 (* The talk with the child uses plain [Net], not caravan: thus these tests reach
-   no mutant of caravan (spec-tests 6.1). *)
+   no mutant of caravan. *)
 let send_get port path =
   let sock = Net.connect (Net.Tcp ("127.0.0.1", port)) in
   Net.write sock (Printf.sprintf "GET %s HTTP/1.1\r\nHost: x\r\n\r\n" path) ;
@@ -364,7 +364,7 @@ let third_sigint ~domains () =
   Process.kill p SIGINT ;
   equal status ~msg:"the exit" (Signaled SIGINT) (wait ())
 
-(* 7. N9 *)
+(* 7. Linger, then close *)
 
 (* [with_tcp_pair f] calls [f ~client ~server] with the two sockets of a TCP
    connection on the loopback interface. *)
@@ -400,7 +400,7 @@ let linger_then_close ~domains () =
      stays. *)
   equal int ~msg:"the end of the stream, not a reset" 0 (read_one client)
 
-(* 8. N11 *)
+(* 8. A shutdown of the send side after a reset *)
 
 let shutdown_after_reset ~domains () =
   in_world ~domains
@@ -621,7 +621,7 @@ let websocket server =
   is_true ~msg:"the end of the stream, not a reset" (Server_support.is_eof r)
 
 (* "localhost" can give ::1 first, and the server listens only on 127.0.0.1: the
-   client tries the next address (report-c3). *)
+   client tries the next address. *)
 let client server =
   let port = port_of server in
   Caravan_client.run (fun c ->
@@ -661,9 +661,9 @@ let tests =
     , sigterm_ends_request )
   ; ( "6. Caravan_run.run: a third SIGINT ends a server with a deaf handler"
     , third_sigint )
-  ; ( "7. N9: linger, then close, gives the peer the end of the stream"
+  ; ( "7. linger, then close, gives the peer the end of the stream"
     , linger_then_close )
-  ; ( "8. N11: shutdown_send after a peer reset does nothing (ENOTCONN)"
+  ; ( "8. shutdown_send after a peer reset does nothing (ENOTCONN)"
     , shutdown_after_reset )
   ; ("9. the errnames of classify (71, 64, 112)", errnames)
   ; ("10. Date on several domains", dates)

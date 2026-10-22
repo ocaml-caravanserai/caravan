@@ -1,9 +1,9 @@
 ; The programs of test/linux run in the OS world of weft. weft.linux builds
 ; only on Linux.
 
-; The tests of caravan on the OS (plan-m2 K17, spec-tests 6.3): an executable
-; and a rule, not a test stanza, as in weft/test/linux/dune. On another system,
-; dune builds the executable of a test stanza also if its enabled_if is false.
+; The tests of caravan on the OS: an executable and a rule, not a test stanza,
+; as in weft/test/linux/dune. On another system, dune builds the executable of
+; a test stanza also if its enabled_if is false.
 
 (executable
  (name test_linux)

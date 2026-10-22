@@ -2,9 +2,9 @@
    requests and response reads on several connections, against a model of what
    the server must answer (RFC 9112, RFC 9110).
 
-   Each program runs in its own run of the simulator (plan-m2 K9), with a new
-   server on [loopback]: a property draws the program with [Stateful.program],
-   and [Stateful.execute] runs it inside the run. Thus each program gets a new
+   Each program runs in its own run of the simulator, with a new server on
+   [loopback]: a property draws the program with [Stateful.program], and
+   [Stateful.execute] runs it inside the run. Thus each program gets a new
    world, and a shrink candidate runs again from no state. *)
 
 open Windtrap
@@ -213,10 +213,10 @@ let count =
 
 (* [execute p] runs the program [p] in a new run of the simulator, against a new
    server. At the end, the server aborts and [with_server] waits for it. In a
-   program that passes, the virtual time does not move. The guard (plan-m2 K9)
-   is longer than the timeouts of [Config.default] (30 s at most). Thus a
-   program that waits for a timeout of the server fails in the model with its
-   table, and not at the guard. *)
+   program that passes, the virtual time does not move. The guard is longer than
+   the timeouts of [Config.default] (30 s at most). Thus a program that waits
+   for a timeout of the server fails in the model with its table, and not at the
+   guard. *)
 let execute p =
   Sim_support.run ~guard:(Span.s 600)
   @@ fun _ ->

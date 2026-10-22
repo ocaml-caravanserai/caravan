@@ -1,7 +1,7 @@
-(* Integration tests on the simulator of weft (server spec 5.3 and 5.4): the
-   server over sockets, as clients use it. Each test runs in Sim_support: 1 seed
-   and 1 domain, except a test whose name starts with "race:" (100 seeds on 4
-   domains). A test that checks a time runs in manual mode.
+(* Integration tests on the simulator of weft: the server over sockets, as
+   clients use it. Each test runs in Sim_support: 1 seed and 1 domain, except a
+   test whose name starts with "race:" (100 seeds on 4 domains). A test that
+   checks a time runs in manual mode.
 
    The groups of the HTTP/1.1 behavior use the H1 engine. The groups "Server
    stop" and "Signals" use Fake_engine, so that they examine only the server. *)
@@ -460,10 +460,9 @@ let stop_tests =
               List.iter Sim_support.await clients ) ;
           equal int ~msg:"errors reported" 0 (Atomic.get errors) ) ]
 
-(* The signal stop of the server (server spec 5.4) on the simulator. The world
-   watches SIGINT and SIGTERM. The runs are in manual mode, with no guard: a
-   hang gives [Weft_sim.Deadlock] (plan-m2 K8). The handlers are the handlers of
-   serve_until_signal. *)
+(* The signal stop of the server on the simulator. The world watches SIGINT and
+   SIGTERM. The runs are in manual mode, with no guard: a hang gives
+   [Weft_sim.Deadlock]. The handlers are the handlers of serve_until_signal. *)
 
 let signal_run f =
   Weft_sim.run ~auto:false ~signals:[Signal.SIGINT; Signal.SIGTERM] f

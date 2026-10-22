@@ -1,8 +1,8 @@
-(* The tests of caravan.client on the simulator of weft (client spec 5). Each
-   test runs in Sim_support: 1 seed and 1 domain, except a test whose name
-   starts with "race:" (100 seeds on 4 domains). A test that checks a time runs
-   in manual mode. The servers listen on 127.0.0.1, a numeric host, so that the
-   client needs no DNS answer. *)
+(* The tests of caravan.client on the simulator of weft. Each test runs in
+   Sim_support: 1 seed and 1 domain, except a test whose name starts with
+   "race:" (100 seeds on 4 domains). A test that checks a time runs in manual
+   mode. The servers listen on 127.0.0.1, a numeric host, so that the client
+   needs no DNS answer. *)
 
 open Windtrap
 open Weft
@@ -2281,8 +2281,8 @@ let pool_commands =
       (pool ^-> returns int)
       Pool_model.connects Pool_system.connects ]
 
-(* [execute p] runs the program [p] in a new run of the simulator in manual mode
-   (plan-m2 K9). The command "advance" moves the time of that run. *)
+(* [execute_pool p] runs the program [p] in a new run of the simulator in manual
+   mode. The command "advance" moves the time of that run. *)
 let execute_pool p =
   Sim_support.manual
   @@ fun sim ->

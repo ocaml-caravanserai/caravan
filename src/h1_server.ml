@@ -10,8 +10,8 @@ let limits (c : Config.t) : H1_parse.limits =
    raises it again: a weft cancel stays, and the next sync raises it again. A
    [Fiber.Cancelled] of a scope that the handler cancelled is not fatal: weft
    gives it as a failure of the handler. A [Promise.Cancelled] is not fatal: a
-   handler can raise it, for example from the await of a child that it cancelled
-   (plan-m2 K22). *)
+   handler can raise it, for example from the await of a child that it
+   cancelled. *)
 let is_fatal = function
   | Fiber.Cancelled _ ->
       Cancel.is_cancelled ()
@@ -129,11 +129,11 @@ let serve : Engine.t =
      wait. Thus the engine sets the timeout one time for the connection. *)
   Flow.set_write_timeout flow (Some config.write_timeout) ;
   (* The read limits of the phase of the connection: an absolute deadline and a
-     timeout for each read that waits (plan-m2 K20). A head and a drain each get
-     a deadline for all of their reads. Thus a client that sends one byte at a
-     time cannot keep the connection. The deadline is lazy: a phase reads the
-     clock only when it reads the flow. The body of a request has no deadline,
-     and each of its reads has [read_timeout]. *)
+     timeout for each read that waits. A head and a drain each get a deadline
+     for all of their reads. Thus a client that sends one byte at a time cannot
+     keep the connection. The deadline is lazy: a phase reads the clock only
+     when it reads the flow. The body of a request has no deadline, and each of
+     its reads has [read_timeout]. *)
   let body_phase = (Lazy.from_val None, Some config.read_timeout) in
   let phase = ref body_phase in
   let new_phase span = phase := (lazy (Deadline.from_now span), None) in
@@ -192,8 +192,8 @@ let serve : Engine.t =
       | `Would_block ->
           wait_for_input deadline )
     (* Input and a passed deadline can be ready at the same time, and weft
-       selects one at random. Thus the engine reads what came: the input wins
-       (plan-m2 K26). *)
+       selects one at random. Thus the engine reads what came: the input
+       wins. *)
     | `Idle -> (
       match Buf_reader.fill_now r with
       | `Bytes ->
@@ -262,7 +262,7 @@ let serve : Engine.t =
     match Fiber.fork_promise ~name:"caravan.exchange" s run_handler with
     | exception Fiber.Scope_closed ->
         (* The scope of the connection is open, so only a cancel of an outer
-           scope gives it. The connection ends (plan-m2 K23). *)
+           scope gives it. The connection ends. *)
         `Close
     | p -> (
       match await p body ~ended with
@@ -279,16 +279,16 @@ let serve : Engine.t =
          [@mutate
            off
              "true only on OS domains: the exchange ends with \
-              Promise.Cancelled before the connection fiber reads its cancel \
-              (review M-2, probe P5)"] )
+              Promise.Cancelled before the connection fiber reads its cancel"]
+         )
         when Cancel.is_cancelled () ->
           `Close
       | exception (Fiber.Cancelled _ as c) when is_fatal c ->
           (* The connection is cancelled, and so is the exchange. Wait for its
              end, so that the engine reports a failure of its cleanup. The
              cancel gives Promise.Cancelled, or Scope_closed to a fork of the
-             handler (plan-m2 K23). A Fiber.Cancelled is a failure: weft gives
-             it only for a scope that the handler cancelled. *)
+             handler. A Fiber.Cancelled is a failure: weft gives it only for a
+             scope that the handler cancelled. *)
           let bt = Printexc.get_raw_backtrace () in
           ( match Fiber.shield (fun () -> Promise.await p) with
           | _ ->
@@ -424,7 +424,7 @@ let serve : Engine.t =
           (* After the read of a request, the readiness of the flow is stale.
              Thus the first watch reads no data. On one domain, the exchange
              runs in this yield. A handler that ends at once then gives its
-             response with no watch (review P1). *)
+             response with no watch. *)
           Fiber.yield () ;
           if Atomic.get ended then `Response (Promise.await p) else watch ()
   (* Gives the connection to [f], with the bytes that came first. The new

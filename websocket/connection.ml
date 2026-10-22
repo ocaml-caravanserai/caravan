@@ -34,8 +34,7 @@ let protocol t = t.protocol
    absolute deadline for each direction. A read or a write that waits ends at
    the earlier of the two. The connection sets the read timeout in the fiber
    that reads, and the write timeout one time in [make]. Only
-   [set_close_deadline] sets the absolute deadlines. Thus no lock is necessary
-   (plan-m2 K20).
+   [set_close_deadline] sets the absolute deadlines. Thus no lock is necessary.
 
    The first [close], or the first linger of [fail], sets the close deadline.
    Only the fiber that wins the compare-and-set sets the two absolute deadlines

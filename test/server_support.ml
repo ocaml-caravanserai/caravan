@@ -1,5 +1,5 @@
-(* The helpers of the caravan tests on the simulator: the core helpers (plan-m2
-   K10) and the server helpers (plan-m2 K12, K13). *)
+(* The helpers of the caravan tests on the simulator: the helpers for the core
+   modules and the helpers for a server. *)
 
 open Weft
 open Caravan
@@ -123,7 +123,7 @@ let addr_of_authority authority =
 
 (* A CONNECT tunnel to [authority], a "host:port". It copies the bytes in the
    two directions. A fork into the new scope after a cancel of an outer scope
-   raises [Scope_closed]: then the caller gets its cancel (plan-m2 K23). *)
+   raises [Scope_closed]: then the caller gets its cancel. *)
 let tunnel authority client =
   let upstream = Tcp.connect (addr_of_authority authority) in
   Fun.protect ~finally:(fun () -> Flow.close upstream)
@@ -431,12 +431,11 @@ let connect server =
 let is_eof r = Buf_reader.read_into r (Bytes.create 1) 0 1 = 0
 
 (* [with_server ~config ~engine ~handler f] runs [f server] with a server on
-   [loopback] (plan-m2 K13). Call it in the body of [Sim_support.run] or
-   [Sim_support.manual]. At the end, the server aborts, and [with_server] waits
-   for it. A failure of [wait] after an exception of [f] does not hide that
-   exception. A test of a graceful stop calls [Server.shutdown] itself. A test
-   that expects a failure of the server does not use [with_server]: it calls
-   [Server.wait] itself. *)
+   [loopback]. Call it in the body of [Sim_support.run] or [Sim_support.manual].
+   At the end, the server aborts, and [with_server] waits for it. A failure of
+   [wait] after an exception of [f] does not hide that exception. A test of a
+   graceful stop calls [Server.shutdown] itself. A test that expects a failure
+   of the server does not use [with_server]: it calls [Server.wait] itself. *)
 let with_server ?(config = config) ?engine ?(handler = handler) f =
   Fiber.scope (fun sw ->
       let server =

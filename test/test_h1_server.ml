@@ -2159,8 +2159,8 @@ let disconnect_tests =
           (* Two keep-alive requests, each after the response to the one before.
              After a request the socket stays readable with no data. A handler
              that ends at once, also with a failure, gives its response before
-             the engine watches the connection (review P1). If the engine
-             watches, weft can select the stale readiness. *)
+             the engine watches the connection. If the engine watches, weft can
+             select the stale readiness. *)
           let expected =
             "HTTP/1.1 200 OK\r\n\
              Content-Type: text/plain; charset=utf-8\r\n\
@@ -2325,8 +2325,8 @@ let hello =
    \r\n\
    hello"
 
-(* The orders that weft can select at random (plan-m2 K23, K26 and server 5.2
-   rev 2). *)
+(* The orders that weft can select at random: input and a stop, input and a
+   passed deadline, input and a cancel. *)
 let race_tests =
   let config errors =
     config_for {Config.default with date_header= false} errors ~watch:false
@@ -2370,9 +2370,9 @@ let race_tests =
               equal (list string) ~msg:"errors" [] !errors ) )
     ; test "a cancel right after the input is ready reports no error" (fun () ->
           (* The fill of [input] commits the wait of the engine. The cancel
-             comes before the engine continues (probe P4 of the plan review).
-             The engine then reads the request with no wait, and the fork of the
-             exchange gives Scope_closed. *)
+             comes before the engine continues. The engine then reads the
+             request with no wait, and the fork of the exchange gives
+             Scope_closed. *)
           let input = Ivar.create () in
           let m = memory ~ready:input (get "/") and errors = ref [] in
           Sim_support.run (fun sim ->
@@ -2393,7 +2393,7 @@ let race_tests =
           equal string ~msg:"no response" "" (m.output ()) ) ]
 
 (* The exceptions of a handler that the engine must not take for a cancel of the
-   connection (plan-m2 K22, K23 and server 5.2 rev 2). *)
+   connection. *)
 let handler_error_tests =
   group "H1_server handler errors"
     [ test "a handler that raises Promise.Cancelled is reported" (fun () ->
@@ -2455,7 +2455,7 @@ let handler_error_tests =
     ; test "a handler that forks after the cancel of its connection: no error"
         (fun () ->
           (* The wait of the handler ends, then the cancel comes before the
-             handler continues (C2A-2). Its fork then gives Scope_closed. *)
+             handler continues. Its fork then gives Scope_closed. *)
           let started = Ivar.create () and go = Ivar.create () in
           let handler _ =
             Ivar.fill started () ;
@@ -2519,7 +2519,7 @@ let handler_error_tests =
           (* The client leaves while the handler waits. Then the handler fails
              before the engine reads the end of the stream. [left] cancels the
              exchange after the failure: it gets the Cancelled of the handler, a
-             failure (review R2-1 of round 2). *)
+             failure. *)
           let c = fake_socket [get "/"] and errors = ref [] in
           let config =
             config_for
@@ -2560,8 +2560,8 @@ let handler_error_tests =
     ; test "a read error while the handler runs is reported, and cancels it"
         (fun () ->
           (* After the request, the read with no wait of the watch raises a
-             network error that is not a close (review C2A-1). The engine cannot
-             use the connection: it ends at once. *)
+             network error that is not a close. The engine cannot use the
+             connection: it ends at once. *)
           let error = Net.Error (Net.Other "ETIMEDOUT", "read") in
           let c = fake_socket ~error [get "/hold"] and errors = ref [] in
           let config =
@@ -2621,11 +2621,11 @@ let handler_error_tests =
             |} )
     ]
 
-(* The engine on a Tcp flow: the deadlines and the timeouts of each phase
-   (plan-m2 K20 item 3), and a failed body. H is the header timeout, R is the
-   read timeout, I is the idle timeout, W is the write timeout and L is the
-   linger timeout. H is Server_support.header_h. The test sets R, I, W and L, so
-   that H and R are less than I. *)
+(* The engine on a Tcp flow: the deadlines and the timeouts of each phase, and a
+   failed body. H is the header timeout, R is the read timeout, I is the idle
+   timeout, W is the write timeout and L is the linger timeout. H is
+   Server_support.header_h. The test sets R, I, W and L, so that H and R are
+   less than I. *)
 let tcp_tests =
   let read_r = Span.s 4 and write_w = Span.s 6 and linger_l = Span.s 7 in
   let config =

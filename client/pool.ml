@@ -4,7 +4,7 @@ open Caravan
 
 (* The idle connections of each (host, port), the newest first, and the
    connections in use. A stdlib Mutex protects them. This is the only stdlib
-   lock of caravan (plan-m2 K4).
+   lock of caravan.
 
    The rule: no critical section holds the lock across a sync, a world effect,
    or a call into weft or into a Flow. Thus a critical section has only Hashtbl

@@ -68,7 +68,7 @@ let is_key key =
    The watch of [stopping] is a daemon of a local scope: the scope cancels it
    when [f] and the close end. A fork into the new scope raises [Scope_closed]
    if a scope of the caller is cancelled. Then the caller gets its cancel, and
-   [f] does not run (plan-m2 K23).
+   [f] does not run.
 
    A [Fiber.Cancelled] goes out of [run] only for a cancel of the caller. A
    [Fiber.Cancelled] of a different scope, for example of a scope inside [f], is

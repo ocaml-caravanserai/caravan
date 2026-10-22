@@ -1,7 +1,6 @@
-(* The tests of Server on the simulator of weft (server spec 5.6). Each test
-   runs in Sim_support: 1 seed and 1 domain, except a test whose name starts
-   with "race:" (100 seeds on 4 domains). A test that checks a time runs in
-   manual mode.
+(* The tests of Server on the simulator of weft. Each test runs in Sim_support:
+   1 seed and 1 domain, except a test whose name starts with "race:" (100 seeds
+   on 4 domains). A test that checks a time runs in manual mode.
 
    Most tests use Fake_engine, so that they examine only the server. The tests
    of the HTTP/1.1 behavior over the server use the H1 engine. *)
@@ -376,8 +375,7 @@ let race_tests =
 
 (* The accept loop. The simulator cannot make some errors of accept(2), for
    example EPROTO. The fake listener raises the errors of a list, one for each
-   call of [accept]. Then it forwards each call to a real listener (plan-m2
-   K1). *)
+   call of [accept]. Then it forwards each call to a real listener. *)
 module Fake_listener = struct
   type t = {real: Tcp.Listener.t; errors: Net.error list Atomic.t}
 
@@ -506,7 +504,8 @@ let accept_loop_tests =
                   (Sim_support.call s (fun () -> Server.open_connections server)) )
           in
           (* 16, not 17: the acceptor yields after the 16th accept. Not 1: it
-             does not yield after each accept (review R2-1 of round 2). *)
+             does not yield after each accept, because on a busy domain each
+             yield slows the accepts. *)
           equal int ~msg:"connections at the first switch" 16 seen ;
           Weft_sim.settle sim ;
           equal int ~msg:"open connections" 17 (Server.open_connections server) ;
@@ -657,9 +656,9 @@ let counted_engine () =
 let is_closed_by_server client =
   Net.read_now client (Bytes.create 1) 0 1 = Some 0
 
-(* The connection that accept gives at the time of a stop or of a cancel (server
-   spec 3.3, rows A3 and A5, and 3.4, the grace fork), and the error of
-   Net.local_addr on an accepted socket. *)
+(* The connection that accept gives at the time of a stop or of a cancel (also
+   at the fork of the grace), and the error of Net.local_addr on an accepted
+   socket. *)
 let late_accept_tests =
   group "A connection that comes at the stop"
     [ test "a connection that the acceptor gets after a shutdown is closed"

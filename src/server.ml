@@ -58,8 +58,9 @@ let acceptor (config : Config.t) (module L : LISTENER) l ~conns ~slots ~stop
      It does not report an error of a connection: it accepts again. It reports
      an error for resources, then it pauses for [pause] or until the stop.
      [reported] tells that it reported an error of this series: it reports only
-     the first one (plan-m2 K25). An error of the listener goes to the
-     caller. *)
+     the first one: Linux and the simulator give EMFILE also when no client
+     waits, thus with no flag the acceptor reports the same error after each
+     pause. An error of the listener goes to the caller. *)
   let rec accept_conn ~reported =
     match L.accept l with
     | c, peer ->
@@ -109,10 +110,9 @@ let acceptor (config : Config.t) (module L : LISTENER) l ~conns ~slots ~stop
                 handed := true ;
                 (* The acceptor yields after each 16 accepts. weft does not
                    switch at an accept that finds a connection. A yield after
-                   each accept made the accepts slow on a busy domain (review
-                   R2-1 of round 2): each yield can wait for a full round of the
-                   run queue. A cancel at the yield leaves the slot with the
-                   connection. *)
+                   each accept made the accepts slow on a busy domain: each
+                   yield can wait for a full round of the run queue. A cancel at
+                   the yield leaves the slot with the connection. *)
                 if id land 15 = 15 then Fiber.yield () ;
                 `Next
             | exception Fiber.Scope_closed ->
@@ -147,10 +147,10 @@ let grace (config : Config.t) ~conns ~abort () =
   in
   Fiber.cancel conns reason
 
-(* The fiber of the server. The acceptor loop is the body of [conns] (plan-m2
-   K21). Its [finally] fills [stop] at each end of the acceptor: a stop, a
-   failure of the listener and a cancel of the scope of the server. A failure of
-   the listener goes to [wait] after the connections ended.
+(* The fiber of the server. The acceptor loop is the body of [conns]. Its
+   [finally] fills [stop] at each end of the acceptor: a stop, a failure of the
+   listener and a cancel of the scope of the server. A failure of the listener
+   goes to [wait] after the connections ended.
 
    A cancel of the scope of the server also cancels [conns]. Then the fork of
    the grace raises [Scope_closed], and the server fiber raises the cancel

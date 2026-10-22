@@ -1,6 +1,5 @@
-(* The tests of Tcp on the simulator of weft (core spec 5.2). Each test runs in
-   Sim_support: 1 seed and 1 domain, except a test whose name starts with
-   "race:". *)
+(* The tests of Tcp on the simulator of weft. Each test runs in Sim_support: 1
+   seed and 1 domain, except a test whose name starts with "race:". *)
 
 open Windtrap
 open Weft
