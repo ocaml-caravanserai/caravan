@@ -484,7 +484,11 @@ let serve : Engine.t =
           if !committed && framing = H1_write.Close_delimited then
             Flow.reset flow ;
           match e with
-          | Flow.Closed | Flow.Timeout | Fiber.Cancelled _ ->
+          | Flow.Closed | Flow.Timeout ->
+              Printexc.raise_with_backtrace e bt
+          (* [bt] is taken: [is_fatal] raises inside. A cancel of a different
+             scope is a failure of the producer, as for a handler. *)
+          | Fiber.Cancelled _ when is_fatal e ->
               Printexc.raise_with_backtrace e bt
           (* A request body that the response streams was cut short or is
              malformed: the fault of the client, not of the server. *)
