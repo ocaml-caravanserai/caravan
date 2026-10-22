@@ -10,6 +10,4 @@ type t =
   | `Listener  (** The listening socket is not usable. *) ]
 
 val classify : Weft.Net.error -> t
-(** [classify e] is what [e], raised by [Tcp.Listener.accept], is about. weft
-    gives some errors as the text of strerror(3), not as a name: [EPROTO],
-    [ENONET] and [EHOSTDOWN] (glibc text). [classify] knows the two forms. *)
+(** [classify e] is what [e], raised by [Tcp.Listener.accept], is about. *)

@@ -1,5 +1,5 @@
-(* This module is internal. It gives cancellation points that do not wait. weft
-   4cb5868 has no public form of them. *)
+(* Internal. Cancellation points that do not wait. weft has no public form of
+   them. *)
 
 val check : unit -> unit
 (* [check ()] raises [Weft.Fiber.Cancelled r] if the context of the fiber is

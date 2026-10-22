@@ -415,24 +415,21 @@ let shutdown_after_reset ~domains () =
   Flow.shutdown_send server ;
   Flow.close server
 
-(* 9. The names of three accept errors. weft 4cb5868 gave their strerror text,
-   and weft ae27e3d gives their names. [classify] knows the two forms. *)
+(* 9. The names of three accept errors. weft gives the name of each errno, and
+   [classify] knows these names. *)
 
 let errnames ~domains () =
   in_world ~domains
   @@ fun () ->
   List.iter
-    (fun (errno, name, text) ->
-      let e = Weft_posix.errname errno in
+    (fun (errno, name) ->
+      equal string
+        ~msg:(Printf.sprintf "errname %d" errno)
+        name (Weft_posix.errname errno) ;
       is_true
-        ~msg:(Printf.sprintf "errname %d is %S or %S, not %S" errno text name e)
-        (e = text || e = name) ;
-      is_true
-        ~msg:(Printf.sprintf "classify (Other %S) is `Connection" e)
-        (Private.Accept_error.classify (Other e) = `Connection) )
-    [ (71, "EPROTO", "Protocol error")
-    ; (64, "ENONET", "Machine is not on the network")
-    ; (112, "EHOSTDOWN", "Host is down") ]
+        ~msg:(Printf.sprintf "classify (Other %S) is `Connection" name)
+        (Private.Accept_error.classify (Other name) = `Connection) )
+    [(71, "EPROTO"); (64, "ENONET"); (112, "EHOSTDOWN")]
 
 (* 10. Date on several domains *)
 
@@ -665,7 +662,9 @@ let tests =
     , linger_then_close )
   ; ( "8. shutdown_send after a peer reset does nothing (ENOTCONN)"
     , shutdown_after_reset )
-  ; ("9. the errnames of classify (71, 64, 112)", errnames)
+  ; ( "9. weft gives the names of EPROTO, ENONET and EHOSTDOWN, and classify \
+       knows them"
+    , errnames )
   ; ("10. Date on several domains", dates)
   ; ( "11. smoke: keep-alive, a 1 MiB echo, a CONNECT tunnel and 50 clients"
     , http_smoke )

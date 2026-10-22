@@ -1239,12 +1239,8 @@ let accept_error_tests =
                     ; ("ENETUNREACH", Other "ENETUNREACH")
                     ; ("EPERM", Other "EPERM")
                     ; ("EPROTO", Other "EPROTO")
-                    ; ("Protocol error", Other "Protocol error")
                     ; ("ENONET", Other "ENONET")
-                    ; ( "Machine is not on the network"
-                      , Other "Machine is not on the network" )
                     ; ("EHOSTDOWN", Other "EHOSTDOWN")
-                    ; ("Host is down", Other "Host is down")
                     ; ("Bad_fd", Bad_fd)
                     ; ("EINVAL", Other "EINVAL")
                     ; ("ENOTSOCK", Other "ENOTSOCK")
@@ -1264,11 +1260,8 @@ let accept_error_tests =
             ENETUNREACH                    retry
             EPERM                          retry
             EPROTO                         retry
-            Protocol error                 retry
             ENONET                         retry
-            Machine is not on the network  retry
             EHOSTDOWN                      retry
-            Host is down                   retry
             Bad_fd                         stop
             EINVAL                         stop
             ENOTSOCK                       stop

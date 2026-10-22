@@ -97,7 +97,7 @@ val stop_on_signals : t -> unit
 
     For the tests, not part of the public API. A test gives a fake listener that
     makes [accept] errors that the simulator cannot make, for example
-    [Other "Protocol error"] (EPROTO). {!Tcp.Listener} has this signature. *)
+    [Other "EPROTO"]. {!Tcp.Listener} has this signature. *)
 
 (** The listening socket of a server. *)
 module type LISTENER = sig

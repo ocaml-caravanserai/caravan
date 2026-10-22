@@ -437,10 +437,8 @@ let accept_loop_tests =
           Sim_support.run
           @@ fun _ ->
           let config, errors = collect config in
-          (* The text of EPROTO that weft gives on glibc (gap G2). *)
           let l =
-            Fake_listener.make [Other "Protocol error"]
-              (Tcp.Listener.listen loopback)
+            Fake_listener.make [Other "EPROTO"] (Tcp.Listener.listen loopback)
           in
           Fiber.scope
           @@ fun sw ->
